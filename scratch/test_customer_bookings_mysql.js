@@ -113,6 +113,21 @@ async function main() {
         assert.equal((await request('GET', `/${newId}`)).body.data.has_arrived, false, 'no partial phone matching');
         await c.query(`UPDATE \`${db}\`.treatments SET deleted_at=NOW() WHERE id=?`, [card.insertId]);
         assert.equal((await request('GET', `/${existingId}`)).body.data.has_arrived, false);
+        // Old treatment card created before arrival_date, executed via treatment_history on/after arrival_date.
+        const [oldCard] = await c.query(`INSERT INTO \`${db}\`.treatments (customer_id,product_id,total_sessions,remaining_sessions,created_at) VALUES (?,?,5,5,'2025-12-01 08:00:00')`, [customer.insertId, product.insertId]);
+        assert.equal((await request('GET', `/${existingId}`)).body.data.has_arrived, false, 'old card alone does not count');
+        const [history] = await c.query(`INSERT INTO \`${db}\`.treatment_history (treatment_id,branch_id,execution_date,created_at) VALUES (?,?,'2026-01-03 09:00:00','2026-01-01 23:59:59')`, [oldCard.insertId, branch.id]);
+        assert.equal((await request('GET', `/${existingId}`)).body.data.has_arrived, false, 'history created before arrival_date does not count');
+        await c.query(`UPDATE \`${db}\`.treatment_history SET created_at='2026-01-02 00:00:00' WHERE id=?`, [history.insertId]);
+        assert.equal((await request('GET', `/${existingId}`)).body.data.has_arrived, true, 'treatment_history on/after arrival_date counts');
+        assert.equal((await request('GET', scope)).body.data[0].has_arrived, true);
+        await c.query(`UPDATE \`${db}\`.treatment_history SET created_at=DATE_ADD(NOW(),INTERVAL 1 DAY) WHERE id=?`, [history.insertId]);
+        assert.equal((await request('GET', `/${existingId}`)).body.data.has_arrived, false, 'future treatment_history does not count');
+        await c.query(`UPDATE \`${db}\`.treatment_history SET created_at='2026-01-02 08:00:00',deleted_at=NOW() WHERE id=?`, [history.insertId]);
+        assert.equal((await request('GET', `/${existingId}`)).body.data.has_arrived, false, 'soft-deleted treatment_history does not count');
+        await c.query(`UPDATE \`${db}\`.treatment_history SET deleted_at=NULL WHERE id=?`, [history.insertId]);
+        await c.query(`UPDATE \`${db}\`.treatments SET deleted_at=NOW() WHERE id=?`, [oldCard.insertId]);
+        assert.equal((await request('GET', `/${existingId}`)).body.data.has_arrived, false, 'treatment_history of soft-deleted card does not count');
         assert.equal((await request('POST', '', base, 'CUSTOMER')).status, 403);
         assert.equal((await request('DELETE', `/${id}`, undefined, 'STAFF')).status, 200);
         assert.equal((await request('GET', `/${id}`)).status, 404);

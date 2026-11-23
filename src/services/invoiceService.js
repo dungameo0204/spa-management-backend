@@ -46,7 +46,7 @@ const ensureInvoiceHasNoDebtPayments = async (connection, dbName, invoiceId, act
     }
 };
 
-const validateConsultants = async (connection, dbName, consultants, itemFinalPrice, userRole, userBranchId) => {
+const validateConsultants = async (connection, dbName, consultants, itemFinalPrice, userRole, userBranchId, existingStaffIds = null) => {
     if (consultants === undefined || consultants === null) return [];
     if (!Array.isArray(consultants)) throw new Error('consultants phải là một mảng.');
 
@@ -56,12 +56,15 @@ const validateConsultants = async (connection, dbName, consultants, itemFinalPri
     for (const consultant of consultants) {
         const staffId = toNumber(consultant.staff_id, 'consultant.staff_id', { min: 1, integer: true });
         const revenueAmount = toNumber(consultant.revenue_amount ?? 0, 'consultant.revenue_amount', { min: 0 });
+        const allowHistorical = Boolean(existingStaffIds && existingStaffIds.has(staffId));
         const [staffs] = await connection.query(
-            `SELECT id, branch_id FROM \`${dbName}\`.staffs WHERE id = ? AND deleted_at IS NULL`,
+            allowHistorical
+                ? `SELECT id, branch_id FROM \`${dbName}\`.staffs WHERE id = ?`
+                : `SELECT id, branch_id FROM \`${dbName}\`.staffs WHERE id = ? AND deleted_at IS NULL`,
             [staffId]
         );
         if (staffs.length === 0) throw new Error(`Nhân viên tư vấn ID ${staffId} không tồn tại.`);
-        if (normalizedRole === 'STAFF' && Number(staffs[0].branch_id) !== Number(userBranchId)) {
+        if (!allowHistorical && normalizedRole === 'STAFF' && Number(staffs[0].branch_id) !== Number(userBranchId)) {
             throw new Error(`Nhân viên tư vấn ID ${staffId} không thuộc cơ sở của tài khoản STAFF.`);
         }
 
@@ -370,11 +373,13 @@ const getInvoiceDetail = async (tenantId, invoiceId, userRole, userBranchId) => 
         items.forEach(item => { item.consultants = consultants.filter(c => c.invoice_item_id === item.id); });
     }
 
-    const [cards] = await masterPool.query(`SELECT DISTINCT t.*,p.name AS product_name FROM \`${dbName}\`.treatment_purchases tp
+    const [allCards] = await masterPool.query(`SELECT DISTINCT t.*,p.name AS product_name FROM \`${dbName}\`.treatment_purchases tp
         JOIN \`${dbName}\`.treatments t ON t.id=tp.treatment_id
         JOIN \`${dbName}\`.products p ON p.id=t.product_id
-        WHERE tp.invoice_id=? AND tp.deleted_at IS NULL AND t.parent_treatment_id IS NULL AND t.deleted_at IS NULL ORDER BY t.id`, [invoiceId]);
-    const roots = await groups.attach(masterPool, dbName, cards);
+        WHERE tp.invoice_id=? AND tp.deleted_at IS NULL AND t.deleted_at IS NULL ORDER BY t.id`, [invoiceId]);
+    const cardIds = new Set(allCards.map(card => Number(card.id)));
+    const topLevelCards = allCards.filter(card => card.parent_treatment_id == null || !cardIds.has(Number(card.parent_treatment_id)));
+    const roots = await groups.attach(masterPool, dbName, topLevelCards);
     const [links] = items.length ? await masterPool.query(`SELECT treatment_id,invoice_item_id,total_sessions FROM \`${dbName}\`.treatment_purchases
         WHERE invoice_item_id IN (?) AND deleted_at IS NULL`, [items.map(item => item.id)]) : [[]];
     for (const item of items) {
@@ -405,7 +410,7 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
         const newNote = updateData.note === undefined ? oldNote : normalizeInvoiceNote(updateData.note);
         await ensureInvoiceHasNoDebtPayments(connection, dbName, invoiceId, 'sửa');
         const [oldTreatments] = await connection.query(
-            `SELECT t.*,product.name AS product_name,tp.invoice_item_id AS purchase_invoice_item_id FROM \`${dbName}\`.treatment_purchases tp JOIN \`${dbName}\`.treatments t ON t.id=tp.treatment_id
+            `SELECT t.*,product.name AS product_name,tp.invoice_item_id AS purchase_invoice_item_id,tp.total_sessions AS purchase_total_sessions FROM \`${dbName}\`.treatment_purchases tp JOIN \`${dbName}\`.treatments t ON t.id=tp.treatment_id
              LEFT JOIN \`${dbName}\`.products product ON product.id=t.product_id
              WHERE tp.invoice_id = ? AND tp.deleted_at IS NULL AND t.deleted_at IS NULL ORDER BY t.id FOR UPDATE`,
             [invoiceId]
@@ -445,6 +450,16 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
         
         const newWalletUsed = updateData.wallet_used !== undefined ? toNumber(updateData.wallet_used, 'wallet_used', { min: 0 }) : oldWalletUsed;
 
+        const hasConsultants = updateData.items.some(item => Array.isArray(item.consultants) && item.consultants.length > 0);
+        const existingConsultantStaffIds = new Set();
+        if (hasConsultants && oldItems.length > 0) {
+            const [oldConsultants] = await connection.query(
+                `SELECT DISTINCT staff_id FROM \`${dbName}\`.invoice_item_consultants WHERE invoice_item_id IN (?) AND deleted_at IS NULL`,
+                [oldItems.map(i => i.id)]
+            );
+            for (const row of oldConsultants) existingConsultantStaffIds.add(Number(row.staff_id));
+        }
+
         let grossAmount = 0;
         const normalizedItems = [];
         for (const item of updateData.items) {
@@ -462,7 +477,7 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
             const itemGross = quantity * unitPrice;
             const itemFinalPrice = itemGross - (itemGross * itemDiscountPercent / 100) - itemDiscountAmount;
             if (itemFinalPrice < 0) throw new Error(`Chiết khấu của '${products[0].name}' vượt quá thành tiền.`);
-            const consultants = await validateConsultants(connection, dbName, item.consultants, itemFinalPrice, userRole, userBranchId);
+            const consultants = await validateConsultants(connection, dbName, item.consultants, itemFinalPrice, userRole, userBranchId, existingConsultantStaffIds);
             grossAmount += itemFinalPrice;
 
             normalizedItems.push({
@@ -475,9 +490,14 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
         }
 
         // Ghép thẻ theo dòng gốc khi có liên kết; legacy chỉ ghép theo thứ tự nếu không mơ hồ.
+        // Chỉ bỏ qua thẻ con thuộc nhóm do chính hóa đơn này tạo (thẻ cha cũng có trong oldTreatments).
+        // Nếu hóa đơn chỉ mua lẻ và gộp vào thẻ con của hóa đơn khác, thẻ đó phải được đối chiếu bình thường.
+        const oldTreatmentIds = new Set(oldTreatments.map(card => Number(card.id)));
+        const isInvoiceGroupChild = card => card.parent_treatment_id != null && oldTreatmentIds.has(Number(card.parent_treatment_id));
+        const purchaseSessionsOf = card => (Object.hasOwn(card, 'purchase_total_sessions') ? card.purchase_total_sessions : card.total_sessions);
         const availableTreatments = new Map();
         for (const treatment of oldTreatments) {
-            if (treatment.parent_treatment_id != null) continue;
+            if (isInvoiceGroupChild(treatment)) continue;
             const cards = availableTreatments.get(Number(treatment.product_id)) || [];
             cards.push(treatment);
             availableTreatments.set(Number(treatment.product_id), cards);
@@ -505,8 +525,8 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
             throw new Error('Nhiều dòng cùng dịch vụ: cần gửi invoice_item_id cho mỗi dòng cũ để giữ đúng thẻ.');
         }
         for (const item of normalizedItems) {
-            const existingSpecial = oldTreatments.some(card => card.parent_treatment_id == null && Number(card.product_id) === item.product_id &&
-                (card.total_sessions === null || card.closed_at || oldTreatments.some(child => Number(child.parent_treatment_id) === Number(card.id))));
+            const existingSpecial = oldTreatments.some(card => !isInvoiceGroupChild(card) && Number(card.product_id) === item.product_id &&
+                (purchaseSessionsOf(card) === null || card.closed_at || oldTreatments.some(child => Number(child.parent_treatment_id) === Number(card.id))));
             const details = item.requestedTreatment !== undefined ? { totalSessions: groups.normalizeConfig(item.requestedTreatment).total_sessions, note: null } :
                 treatmentDetails(item) || (existingSpecial ? { totalSessions: null, note: null } : undefined);
             if (!details) continue;
@@ -525,12 +545,13 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
                 treatmentChanges.push({ item });
                 continue;
             }
-            const specialized = item.requestedTreatment !== undefined || oldTreatment.total_sessions === null || oldTreatment.closed_at ||
+            const purchaseSessions = purchaseSessionsOf(oldTreatment);
+            const specialized = item.requestedTreatment !== undefined || purchaseSessions === null || oldTreatment.closed_at ||
                 oldTreatments.some(card => Number(card.parent_treatment_id) === Number(oldTreatment.id)) ||
                 (item.is_treatment_combo !== 1 && item.quantity === 1);
             if (specialized) {
                 const quantityConfig = item.requestedTreatment === undefined
-                    ? { total_sessions: oldTreatment.total_sessions, children: oldTreatments.filter(card => Number(card.parent_treatment_id) === Number(oldTreatment.id)) }
+                    ? { total_sessions: purchaseSessions, children: oldTreatments.filter(card => Number(card.parent_treatment_id) === Number(oldTreatment.id)) }
                     : groups.normalizeConfig(item.requestedTreatment);
                 groups.validateInvoiceQuantity(quantityConfig, item.quantity);
                 const ids = await treatmentUpdates.reconcileGroup(connection, dbName, oldTreatment, oldTreatments,
@@ -539,15 +560,20 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
                 treatmentChanges.push({ item, oldTreatment, oldItemId, groupIds: ids });
                 continue;
             }
-            const usedSessions = Number(oldTreatment.total_sessions) - Number(oldTreatment.remaining_sessions);
-            if (details.totalSessions < usedSessions) {
-                throw new Error(`Số buổi mới của liệu trình ID ${oldTreatment.id} không được nhỏ hơn ${usedSessions} buổi đã sử dụng.`);
-            }
-            if (usedSessions > 0 && Number(oldTreatment.customer_id) !== Number(newCustomerId)) {
-                throw new Error('Không thể chuyển liệu trình đã sử dụng sang khách hàng khác.');
+            if (Number(oldTreatment.customer_id) !== Number(newCustomerId)) {
+                const isSharedOrForeign = oldTreatment.parent_treatment_id != null ||
+                    (oldTreatment.invoice_id != null && Number(oldTreatment.invoice_id) !== Number(invoiceId)) ||
+                    (await purchases.activePurchaseCount(connection, dbName, oldTreatment.id)) > 1;
+                if (isSharedOrForeign) {
+                    throw new Error('Không thể chuyển khách hàng cho hóa đơn có liệu trình đang gộp chung với thẻ khác.');
+                }
+                const usedSessions = await purchases.usedSessions(connection, dbName, oldTreatment);
+                if (usedSessions > 0) {
+                    throw new Error('Không thể chuyển liệu trình đã sử dụng sang khách hàng khác.');
+                }
             }
             retainedTreatmentIds.add(oldTreatment.id);
-            treatmentChanges.push({ item, details, oldTreatment, oldItemId, remainingSessions: details.totalSessions - usedSessions });
+            treatmentChanges.push({ item, details, oldTreatment, oldItemId });
         }
         // Legacy callers that omit invoice_item_id remain supported only for an unambiguous
         // remaining line of the same product. The client always sends the ID when editing.
@@ -564,8 +590,12 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
             if (!change.oldTreatment) continue;
             await purchases.replaceInvoiceItemContribution(connection, dbName, change.oldTreatment, invoiceId,
                 change.oldItemId, change.details.totalSessions, executorName);
-            await connection.query(`UPDATE \`${dbName}\`.treatments SET customer_id=?,note=?,updated_by=?
-                WHERE id=? AND deleted_at IS NULL`, [newCustomerId, change.details.note, executorName, change.oldTreatment.id]);
+            const ownsCard = change.oldTreatment.parent_treatment_id == null &&
+                (change.oldTreatment.invoice_id == null || Number(change.oldTreatment.invoice_id) === Number(invoiceId));
+            if (ownsCard) {
+                await connection.query(`UPDATE \`${dbName}\`.treatments SET customer_id=?,note=?,updated_by=?
+                    WHERE id=? AND deleted_at IS NULL`, [newCustomerId, change.details.note, executorName, change.oldTreatment.id]);
+            }
         }
 
         const invDiscountPercent = updateData.discount_percent !== undefined ? toNumber(updateData.discount_percent, 'discount_percent') : oldInvoice.discount_percent;
@@ -615,11 +645,11 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
                         SET tp.invoice_item_id=?,tp.updated_by=?
                         WHERE tp.invoice_id=? AND tp.invoice_item_id=? AND tp.treatment_id IN (?) AND tp.deleted_at IS NULL`,
                     [itemId, executorName, invoiceId, change.oldItemId, change.groupIds]);
-                    await connection.query(`UPDATE \`${dbName}\`.treatments SET invoice_item_id=?,commission_base_price=?,commission_quantity=? WHERE id IN (?) AND deleted_at IS NULL`, [itemId, item.snapshot_price, item.quantity, change.groupIds]);
+                    await connection.query(`UPDATE \`${dbName}\`.treatments SET invoice_item_id=?,commission_base_price=?,commission_quantity=? WHERE id IN (?) AND invoice_id=? AND deleted_at IS NULL`, [itemId, item.snapshot_price, item.quantity, change.groupIds, invoiceId]);
                 } else {
                     await connection.query(`UPDATE \`${dbName}\`.treatment_purchases SET invoice_item_id=?,updated_by=? WHERE invoice_id=? AND invoice_item_id=? AND treatment_id=? AND deleted_at IS NULL`,
                         [itemId, executorName, invoiceId, change.oldItemId, change.oldTreatment.id]);
-                    await connection.query(`UPDATE \`${dbName}\`.treatments SET invoice_item_id=? WHERE id=? AND deleted_at IS NULL`, [itemId, change.oldTreatment.id]);
+                    await connection.query(`UPDATE \`${dbName}\`.treatments SET invoice_item_id=? WHERE id=? AND invoice_id=? AND deleted_at IS NULL`, [itemId, change.oldTreatment.id, invoiceId]);
                 }
                 await recalculateTreatmentCommissions(connection, dbName, change.oldTreatment.id, executorName);
             }

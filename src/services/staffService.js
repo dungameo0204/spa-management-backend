@@ -44,7 +44,9 @@ const getStaffs = async (tenantId, searchKeyword = '', userRole, userBranchId, f
     const dbName = await getTenantDbName(tenantId);
     
     let query = `
-        SELECT s.*, r.name AS role_name, b.name AS branch_name
+        SELECT s.*,
+               CASE WHEN r.id IS NULL THEN NULL WHEN r.deleted_at IS NOT NULL THEN CONCAT(r.name, ' (đã xóa)') ELSE r.name END AS role_name,
+               b.name AS branch_name
         FROM \`${dbName}\`.staffs s
         LEFT JOIN \`${dbName}\`.roles r ON s.role_id = r.id
         LEFT JOIN \`${dbName}\`.branches b ON s.branch_id = b.id
@@ -78,7 +80,9 @@ const getStaffs = async (tenantId, searchKeyword = '', userRole, userBranchId, f
 
 const getStaffDetail = async (tenantId, staffId, userRole, userBranchId) => {
     const dbName = await getTenantDbName(tenantId);
-    let query = `SELECT s.*, r.name AS role_name, b.name AS branch_name
+    let query = `SELECT s.*,
+        CASE WHEN r.id IS NULL THEN NULL WHEN r.deleted_at IS NOT NULL THEN CONCAT(r.name, ' (đã xóa)') ELSE r.name END AS role_name,
+        b.name AS branch_name
         FROM \`${dbName}\`.staffs s
         LEFT JOIN \`${dbName}\`.roles r ON s.role_id = r.id
         LEFT JOIN \`${dbName}\`.branches b ON s.branch_id = b.id

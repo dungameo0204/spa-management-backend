@@ -51,6 +51,9 @@ const { getCustomerBookings, getCustomerBookingDetail } = require('../src/servic
     for (const call of calls) {
         assert.ok(call.sql.includes('ai.created_at >= cb.arrival_date AND ai.created_at <= NOW()'));
         assert.ok(call.sql.includes('atc.created_at >= cb.arrival_date AND atc.created_at <= NOW()'));
+        assert.ok(call.sql.includes('INNER JOIN `test_tenant`.treatments atht ON atht.id=ath.treatment_id AND atht.deleted_at IS NULL'));
+        assert.ok(call.sql.includes('WHERE atht.customer_id=ac.id AND ath.deleted_at IS NULL'));
+        assert.ok(call.sql.includes('ath.created_at >= cb.arrival_date AND ath.created_at <= NOW()'));
         assert.doesNotMatch(call.sql, /DATE\(cb\.created_at\)/);
     }
     for (const filters of [{ startTime: '' }, { startTime: '24:00' }, { endTime: 'bad' }, { startTime: '08:00', endTime: '07:00' }]) {

@@ -24,16 +24,28 @@ const reconcileGroup = async (connection, db, root, cards, config, customerId, a
     const rootUsed = await usedSessions(connection, db, root);
     const counts = new Map([[root.id, rootUsed]]);
     for (const child of children) counts.set(child.id, await usedSessions(connection, db, child));
-    if (Number(root.customer_id) !== Number(customerId) && (root.closed_at || [...counts.values()].some(count => count > 0))) {
-        throw new Error('Không thể chuyển liệu trình đã sử dụng hoặc đã ký sang khách hàng khác.');
+    const isForeignOrShared = Boolean(source) && (
+        root.parent_treatment_id != null ||
+        (root.invoice_id != null && Number(root.invoice_id) !== Number(source.invoiceId)) ||
+        (await purchases.activePurchaseCount(connection, db, root.id)) > 1
+    );
+    if (Number(root.customer_id) !== Number(customerId)) {
+        if (isForeignOrShared) {
+            throw groups.invalid('Không thể chuyển khách hàng cho hóa đơn có liệu trình đang gộp chung với thẻ khác.');
+        }
+        if (root.closed_at || [...counts.values()].some(count => count > 0)) {
+            throw new Error('Không thể chuyển liệu trình đã sử dụng hoặc đã ký sang khách hàng khác.');
+        }
     }
     // A standalone lifetime card takes this specialized path too. Its ledger contribution,
     // rather than the card aggregate, must change when amended to a finite entitlement.
     if (!children.length && source && config !== undefined) {
         await purchases.replaceInvoiceItemContribution(connection, db, root, source.invoiceId,
             source.invoiceItemId, normalized.total_sessions, actor);
-        await connection.query(`UPDATE \`${db}\`.treatments SET customer_id=?,updated_by=? WHERE id=? AND deleted_at IS NULL`,
-            [customerId, actor, root.id]);
+        if (!isForeignOrShared) {
+            await connection.query(`UPDATE \`${db}\`.treatments SET customer_id=?,updated_by=? WHERE id=? AND deleted_at IS NULL`,
+                [customerId, actor, root.id]);
+        }
         return [root.id];
     }
     for (const child of children) {
@@ -69,8 +81,10 @@ const reconcileGroup = async (connection, db, root, cards, config, customerId, a
         await purchases.replaceInvoiceItemContribution(connection, db, root, source.invoiceId,
             source.invoiceItemId, normalized.total_sessions, actor);
     }
-    await connection.query(`UPDATE \`${db}\`.treatments SET customer_id=?,updated_by=? WHERE id=? AND deleted_at IS NULL`,
-        [customerId, actor, root.id]);
+    if (!isForeignOrShared) {
+        await connection.query(`UPDATE \`${db}\`.treatments SET customer_id=?,updated_by=? WHERE id=? AND deleted_at IS NULL`,
+            [customerId, actor, root.id]);
+    }
     return [root.id, ...retained];
 };
 

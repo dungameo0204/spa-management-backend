@@ -7,9 +7,19 @@ const sessions = value => {
 };
 
 const insert = async (connection, db, { treatmentId, invoiceId = null, invoiceItemId = null, totalSessions, actor }) => {
-    await connection.query(`INSERT INTO \`${db}\`.treatment_purchases
-        (treatment_id,invoice_id,invoice_item_id,total_sessions,created_by,updated_by)
-        VALUES (?,?,?,?,?,?)`, [treatmentId, invoiceId, invoiceItemId, sessions(totalSessions), actor, actor]);
+    const amount = sessions(totalSessions);
+    try {
+        await connection.query(`INSERT INTO \`${db}\`.treatment_purchases
+            (treatment_id,invoice_id,invoice_item_id,total_sessions,created_by,updated_by)
+            VALUES (?,?,?,?,?,?)`, [treatmentId, invoiceId, invoiceItemId, amount, actor, actor]);
+    } catch (error) {
+        if (error?.code !== 'ER_DUP_ENTRY' || invoiceItemId == null) throw error;
+        const [reactivated] = await connection.query(`UPDATE \`${db}\`.treatment_purchases
+            SET invoice_id=?,total_sessions=?,deleted_at=NULL,deleted_by=NULL,updated_by=?
+            WHERE treatment_id=? AND invoice_item_id=? AND deleted_at IS NOT NULL`,
+            [invoiceId, amount, actor, treatmentId, invoiceItemId]);
+        if (!reactivated.affectedRows) throw error;
+    }
 };
 
 const activePurchaseCount = async (connection, db, treatmentId) => {

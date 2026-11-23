@@ -254,11 +254,14 @@ const updateGroupedExecution = async (tenantId, parentHistoryId, body, executorN
         const [cards] = await connection.query(`SELECT t.*,p.name AS product_name FROM \`${dbName}\`.treatments t JOIN \`${dbName}\`.products p ON p.id=t.product_id WHERE t.parent_treatment_id=? AND t.deleted_at IS NULL FOR UPDATE`, [treatmentId]);
         const cardById = new Map(cards.map(card => [Number(card.id), card]));
         for (const child of selected) { const card = cardById.get(child.treatmentId); if (!card || Number(card.customer_id) !== Number(root.customer_id) || card.closed_at) throw Object.assign(new Error(`Dịch vụ con ID ${child.treatmentId} không thuộc thẻ cha đang hoạt động.`), { status: 400 }); }
-        const [oldHistories] = await connection.query(`SELECT * FROM \`${dbName}\`.treatment_history WHERE parent_history_id=? AND deleted_at IS NULL FOR UPDATE`, [parentId]);
+        const [oldHistories] = await connection.query(`SELECT *, (DATE(execution_date) = CURDATE()) AS is_today FROM \`${dbName}\`.treatment_history WHERE parent_history_id=? AND deleted_at IS NULL FOR UPDATE`, [parentId]);
         const oldByTreatment = new Map(oldHistories.map(history => [Number(history.treatment_id), history]));
         if (oldByTreatment.size !== oldHistories.length) throw Object.assign(new Error('Dữ liệu history con của lần thực hiện không hợp lệ.'), { status: 409 });
         for (const child of selected) { const card = cardById.get(child.treatmentId); if (!oldByTreatment.has(child.treatmentId) && card.remaining_sessions !== null && Number(card.remaining_sessions) <= 0) throw Object.assign(new Error(`Dịch vụ ${card.product_name} đã hết buổi.`), { status: 409 }); }
         const removed = oldHistories.filter(history => !selectedIds.has(Number(history.treatment_id)));
+        if (role === 'STAFF' && removed.some(history => !Number(history.is_today))) {
+            throw Object.assign(new Error('Nhân viên chỉ được hoàn tác buổi thực hiện trong ngày hôm nay.'), { status: 403 });
+        }
         for (const history of removed) {
             await connection.query(`UPDATE \`${dbName}\`.treatment_history_staffs SET deleted_at=NOW(),deleted_by=? WHERE treatment_history_id=? AND deleted_at IS NULL`, [executorName, history.id]);
             await connection.query(`UPDATE \`${dbName}\`.treatment_history SET deleted_at=NOW(),deleted_by=? WHERE id=? AND parent_history_id=? AND deleted_at IS NULL`, [executorName, history.id, parentId]);
@@ -277,11 +280,19 @@ const updateGroupedExecution = async (tenantId, parentHistoryId, body, executorN
                 await assertNotExecutedOnDate(connection, dbName, child.treatmentId, executionDate, history.id);
                 await connection.query(`UPDATE \`${dbName}\`.treatment_history SET branch_id=?,execution_date=?,updated_by=? WHERE id=?`, [branchId, executionDate, executorName, history.id]);
             }
+            const [existingStaffRows] = await connection.query(`SELECT staff_id FROM \`${dbName}\`.treatment_history_staffs WHERE treatment_history_id=? AND deleted_at IS NULL`, [history.id]);
+            const existingStaffIds = new Set(existingStaffRows.map(row => Number(row.staff_id)));
             await connection.query(`UPDATE \`${dbName}\`.treatment_history_staffs SET deleted_at=NOW(),deleted_by=? WHERE treatment_history_id=? AND deleted_at IS NULL`, [executorName, history.id]);
             if (child.staffIds.length) {
                 for (const staffId of child.staffIds) {
-                    const [staffInfo] = await connection.query(`SELECT role_id,branch_id FROM \`${dbName}\`.staffs WHERE id=? AND deleted_at IS NULL`, [staffId]);
-                    if (!staffInfo.length || (role === 'STAFF' && Number(staffInfo[0].branch_id) !== branchId)) throw Object.assign(new Error(`Nhân viên ID ${staffId} không tồn tại hoặc không thuộc cơ sở.`), { status: 400 });
+                    const allowHistorical = existingStaffIds.has(Number(staffId));
+                    const [staffInfo] = await connection.query(
+                        allowHistorical
+                            ? `SELECT role_id,branch_id FROM \`${dbName}\`.staffs WHERE id=?`
+                            : `SELECT role_id,branch_id FROM \`${dbName}\`.staffs WHERE id=? AND deleted_at IS NULL`,
+                        [staffId]
+                    );
+                    if (!staffInfo.length || (!allowHistorical && role === 'STAFF' && Number(staffInfo[0].branch_id) !== branchId)) throw Object.assign(new Error(`Nhân viên ID ${staffId} không tồn tại hoặc không thuộc cơ sở.`), { status: 400 });
                     await connection.query(`INSERT INTO \`${dbName}\`.treatment_history_staffs (treatment_history_id,staff_id,commission_amount_snapshot,created_by) VALUES (?,?,?,?)`, [history.id, staffId, await calculateCommission(connection, dbName,
                         await loadCommissionBase(connection, dbName, child.treatmentId, staffInfo[0].role_id), staffInfo[0].role_id), executorName]);
                 }
@@ -324,6 +335,12 @@ const assignStaffToHistory = async (tenantId, historyId, staffData, executorName
         if (normalizedRole === 'STAFF' && Number(history.branch_id) !== Number(userBranchId)) {
             throw new Error('Bạn không có quyền thao tác trên lịch sử của cơ sở khác.');
         }
+        const [existingStaffRows] = await connection.query(
+            `SELECT staff_id FROM \`${dbName}\`.treatment_history_staffs WHERE treatment_history_id = ? AND deleted_at IS NULL`,
+            [historyId]
+        );
+        const existingStaffIds = new Set(existingStaffRows.map(row => Number(row.staff_id)));
+
         // Cơ chế Ghi đè: Xóa mềm các nhân viên cũ đã gán (nếu có)
         await connection.query(
             `UPDATE \`${dbName}\`.treatment_history_staffs SET deleted_at = NOW(), deleted_by = ? WHERE treatment_history_id = ?`,
@@ -333,11 +350,17 @@ const assignStaffToHistory = async (tenantId, historyId, staffData, executorName
         // staffs: [] hợp lệ để xóa toàn bộ assignment của history.
         for (const staff of staffs) {
             const staffId = toNumber(staff.staff_id, 'staff_id', { min: 1, integer: true });
+            const allowHistorical = existingStaffIds.has(Number(staffId));
             
             // Lấy role_id của nhân viên
-            const [staffInfo] = await connection.query(`SELECT role_id, branch_id FROM \`${dbName}\`.staffs WHERE id = ? AND deleted_at IS NULL`, [staffId]);
+            const [staffInfo] = await connection.query(
+                allowHistorical
+                    ? `SELECT role_id, branch_id FROM \`${dbName}\`.staffs WHERE id = ?`
+                    : `SELECT role_id, branch_id FROM \`${dbName}\`.staffs WHERE id = ? AND deleted_at IS NULL`,
+                [staffId]
+            );
             if (staffInfo.length === 0) throw new Error(`Nhân viên ID ${staffId} không tồn tại.`);
-            if (normalizedRole === 'STAFF' && Number(staffInfo[0].branch_id) !== Number(userBranchId)) {
+            if (!allowHistorical && normalizedRole === 'STAFF' && Number(staffInfo[0].branch_id) !== Number(userBranchId)) {
                 throw new Error(`Nhân viên ID ${staffId} không thuộc cơ sở của tài khoản STAFF.`);
             }
             await connection.query(
@@ -418,12 +441,15 @@ const deleteTreatmentHistory = async (tenantId, historyId, executorName, userRol
     try {
         await connection.beginTransaction();
 
-        const [histories] = await connection.query(`SELECT id,treatment_id,parent_history_id,branch_id,appointment_id,execution_date,created_at FROM \`${dbName}\`.treatment_history WHERE id = ? AND deleted_at IS NULL FOR UPDATE`, [historyId]);
+        const [histories] = await connection.query(`SELECT id,treatment_id,parent_history_id,branch_id,appointment_id,execution_date,created_at,(DATE(execution_date) = CURDATE()) AS is_today FROM \`${dbName}\`.treatment_history WHERE id = ? AND deleted_at IS NULL FOR UPDATE`, [historyId]);
         if (histories.length === 0) throw new Error('Lịch sử không tồn tại hoặc đã bị xóa.');
         
         const history = histories[0];
         if (String(userRole).toUpperCase() === 'STAFF' && Number(history.branch_id) !== Number(userBranchId)) {
             throw new Error('Bạn không có quyền thao tác trên lịch sử của cơ sở khác.');
+        }
+        if (String(userRole).toUpperCase() === 'STAFF' && !Number(history.is_today)) {
+            throw Object.assign(new Error('Nhân viên chỉ được hoàn tác buổi thực hiện trong ngày hôm nay.'), { status: 403 });
         }
         // Serialize cleanup with edits to this parent visit.
         if (history.parent_history_id != null) {

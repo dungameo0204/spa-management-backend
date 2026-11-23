@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const calls = { replace: [], revoke: [], insert: [] };
 const purchasesPath = require.resolve('../src/services/treatmentPurchaseService');
 require.cache[purchasesPath] = { id: purchasesPath, filename: purchasesPath, loaded: true, exports: {
+    activePurchaseCount: async () => 1,
     replaceInvoiceItemContribution: async (...args) => { calls.replace.push(args.slice(2)); },
     revokeTreatmentInvoiceItem: async (...args) => { calls.revoke.push(args.slice(2)); },
     insert: async (...args) => { calls.insert.push(args.slice(2)); }
