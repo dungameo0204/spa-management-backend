@@ -1,6 +1,8 @@
 const { masterPool, getTenantDbName } = require('../config/database');
 const { paginateQuery } = require('../utils/pagination');
 const booking = require('../utils/customerBooking');
+const { normalizeDateOfBirth } = require('../utils/dateOfBirth');
+const { normalizeCustomerProfile, profileSqlValue, profileSelect } = require('../utils/customerProfile');
 
 // Same tenant, all branches. Activity must be recorded on/after the scheduled arrival day.
 const arrivedSql = db => `EXISTS (
@@ -29,24 +31,65 @@ const toNumber = (value, fieldName, { min = 0, integer = false } = {}) => {
     return numberValue;
 };
 
+const customerDuplicateError = (error, phone) => booking.fail(
+    String(error.sqlMessage || error.message || '').includes('uq_customer_profile_code')
+        ? 'Mã hồ sơ đã được khách hàng khác sử dụng!'
+        : `Khách hàng với số điện thoại '${phone}' đã tồn tại trong hệ thống!`
+);
+
+const normalizeBookingCustomerProfile = raw => {
+    if (!raw) return {};
+    const profile = normalizeCustomerProfile(raw);
+    const result = { ...profile };
+    if (Object.hasOwn(raw, 'date_of_birth')) {
+        result.date_of_birth = normalizeDateOfBirth(raw.date_of_birth);
+    }
+    for (const field of ['address', 'note']) {
+        if (!Object.hasOwn(raw, field)) continue;
+        if (raw[field] === null || raw[field] === undefined) {
+            result[field] = null;
+        } else {
+            if (typeof raw[field] !== 'string' || Buffer.byteLength(raw[field].trim(), 'utf8') > 65535) {
+                throw booking.fail(`${field} không hợp lệ (tối đa 65535 byte UTF-8).`);
+            }
+            result[field] = raw[field].trim() || null;
+        }
+    }
+    return result;
+};
+
+const assertProfileCodeAvailable = async (connection, db, code, excludeId) => {
+    if (!code) return;
+    const params = [code];
+    let sql = `SELECT id FROM \`${db}\`.customers WHERE profile_code=? AND deleted_at IS NULL`;
+    if (excludeId !== undefined) { sql += ' AND id!=?'; params.push(excludeId); }
+    sql += ' FOR UPDATE';
+    const [rows] = await connection.query(sql, params);
+    if (rows.length) throw booking.fail('Mã hồ sơ đã được khách hàng khác sử dụng!');
+};
+
 const createNewBookingCustomer = async (connection, db, data, actor) => {
+    const extra = normalizeBookingCustomerProfile(data.customer_profile);
     const [existing] = await connection.query(
         `SELECT id FROM \`${db}\`.customers WHERE phone_number=? AND deleted_at IS NULL FOR UPDATE`,
         [data.customer_phone]
     );
     if (existing.length) throw booking.fail(`Khách hàng với số điện thoại '${data.customer_phone}' đã tồn tại trong hệ thống!`);
+    await assertProfileCodeAvailable(connection, db, extra.profile_code);
+    const extraFields = Object.keys(extra);
     try {
         await connection.query(
-            `INSERT INTO \`${db}\`.customers (fullname,phone_number,created_by) VALUES (?,?,?)`,
-            [data.customer_name, data.customer_phone, actor]
+            `INSERT INTO \`${db}\`.customers (fullname,phone_number,created_by${extraFields.length ? `,${extraFields.join(',')}` : ''}) VALUES (?,?,?${extraFields.map(() => ',?').join('')})`,
+            [data.customer_name, data.customer_phone, actor, ...extraFields.map(field => profileSqlValue(field, extra[field]))]
         );
     } catch (error) {
-        if (error.code === 'ER_DUP_ENTRY') throw booking.fail(`Khách hàng với số điện thoại '${data.customer_phone}' đã tồn tại trong hệ thống!`);
+        if (error.code === 'ER_DUP_ENTRY') throw customerDuplicateError(error, data.customer_phone);
         throw error;
     }
 };
 
 const updateNewBookingCustomer = async (connection, db, old, data, actor) => {
+    const extra = normalizeBookingCustomerProfile(data.customer_profile);
     const [customers] = await connection.query(
         `SELECT id FROM \`${db}\`.customers WHERE phone_number=? AND deleted_at IS NULL FOR UPDATE`,
         [old.customer_phone]
@@ -67,13 +110,15 @@ const updateNewBookingCustomer = async (connection, db, old, data, actor) => {
             throw booking.fail(`Khách hàng với số điện thoại '${data.customer_phone}' đã tồn tại trong hệ thống!`);
         }
     }
+    await assertProfileCodeAvailable(connection, db, extra.profile_code, customerId);
+    const extraFields = Object.keys(extra);
     try {
         await connection.query(
-            `UPDATE \`${db}\`.customers SET fullname=?,phone_number=?,updated_by=? WHERE id=? AND deleted_at IS NULL`,
-            [data.customer_name, data.customer_phone, actor, customerId]
+            `UPDATE \`${db}\`.customers SET fullname=?,phone_number=?${extraFields.length ? `,${extraFields.map(field => `${field}=?`).join(',')}` : ''},updated_by=? WHERE id=? AND deleted_at IS NULL`,
+            [data.customer_name, data.customer_phone, ...extraFields.map(field => profileSqlValue(field, extra[field])), actor, customerId]
         );
     } catch (error) {
-        if (error.code === 'ER_DUP_ENTRY') throw booking.fail(`Khách hàng với số điện thoại '${data.customer_phone}' đã tồn tại trong hệ thống!`);
+        if (error.code === 'ER_DUP_ENTRY') throw customerDuplicateError(error, data.customer_phone);
         throw error;
     }
 };
@@ -151,7 +196,18 @@ const getCustomerBookingDetail = async (tenantId, bookingId, userRole, userBranc
     const params = [id];
     const [bookings] = await masterPool.query(query, params);
     if (bookings.length === 0) throw new Error('Booking không tồn tại, đã bị xóa hoặc bạn không có quyền xem.');
-    return withArrival(bookings[0]);
+    const detail = withArrival(bookings[0]);
+    if (detail.customer_type === 'NEW' && detail.customer_id == null && detail.customer_phone) {
+        const [matched] = await masterPool.query(
+            `SELECT id, fullname, phone_number, DATE_FORMAT(date_of_birth, '%Y-%m-%d') AS date_of_birth, address, note, ${profileSelect()}
+             FROM \`${dbName}\`.customers
+             WHERE phone_number = ? AND deleted_at IS NULL
+             LIMIT 1`,
+            [detail.customer_phone]
+        );
+        detail.customer_profile = matched[0] || null;
+    }
+    return detail;
 };
 
 const writeBooking = async (tenantId, bookingId, body, actor, role, branchId, remove = false) => {

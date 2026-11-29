@@ -15,14 +15,22 @@ const date = value => {
     return value;
 };
 const fields = ['customer_type', 'customer_id', 'customer_name', 'customer_phone', 'branch_id', 'product_id', 'arrival_date', 'arrival_time', 'note', 'promotion_note', 'consultation_total', 'status'];
+const allowedPayloadFields = [...fields, 'customer_profile'];
 const time = (value, field = 'arrival_time') => {
     if (typeof value !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(value)) throw fail(`${field} phải là HH:mm hoặc HH:mm:ss trong ngày.`);
     return value.length === 5 ? `${value}:00` : value;
 };
 const normalize = (body, old = null) => {
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !fields.includes(key))) throw fail('Payload booking chứa trường không được hỗ trợ.');
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !allowedPayloadFields.includes(key))) throw fail('Payload booking chứa trường không được hỗ trợ.');
     const data = { customer_id: null, product_id: null, arrival_time: null, note: null, promotion_note: null, consultation_total: '0.00', status: 'PENDING', ...old, ...body };
     if (!['NEW', 'EXISTING'].includes(data.customer_type)) throw fail('customer_type chỉ nhận NEW hoặc EXISTING.');
+    if (body.customer_profile !== undefined && body.customer_profile !== null) {
+        if (data.customer_type !== 'NEW') throw fail('Chỉ khách NEW mới hỗ trợ customer_profile.');
+        if (typeof body.customer_profile !== 'object' || Array.isArray(body.customer_profile)) throw fail('customer_profile phải là object.');
+        data.customer_profile = body.customer_profile;
+    } else {
+        data.customer_profile = null;
+    }
     data.branch_id = id(data.branch_id, 'branch_id');
     data.customer_id = data.customer_id == null ? null : id(data.customer_id, 'customer_id');
     data.product_id = data.product_id == null ? null : id(data.product_id, 'product_id');
