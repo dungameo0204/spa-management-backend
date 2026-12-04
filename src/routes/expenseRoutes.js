@@ -1,10 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const expenseController = require('../controllers/expenseController');
-const { verifyToken, verifyManager } = require('../middlewares/auth');
+const { verifyToken } = require('../middlewares/auth');
 
-// Chỉ MANAGER được truy cập module Phiếu chi
-router.use(verifyToken, verifyManager);
+// Cho phép tất cả nhân sự đã đăng nhập truy cập, quyền hạn theo cơ sở được khóa chặt ở tầng Service
+router.use(verifyToken);
 
 router.post('/', expenseController.create);
 router.get('/', expenseController.getList);
