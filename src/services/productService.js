@@ -169,7 +169,7 @@ const createProduct = async (tenantId, productData, executorName, userRole) => {
         const listedPrice = toNumber(price, 'price');
         if (sale_price === undefined || sale_price === null || sale_price === '') throw new Error('sale_price không hợp lệ.');
         const sellingPrice = toNumber(sale_price, 'sale_price');
-        if (sellingPrice > listedPrice) throw new Error('sale_price không được lớn hơn price.');
+        if (String(userRole).toUpperCase() === 'MANAGER' && listedPrice > 0 && sellingPrice > listedPrice) throw new Error('sale_price không được lớn hơn price.');
         toBooleanNumber(is_product, 'is_product');
         toNumber(default_sessions, 'default_sessions', { min: 0, integer: true });
         toNumber(next_appointment_days, 'next_appointment_days', { min: 0, integer: true });
@@ -290,11 +290,7 @@ const getProducts = async (tenantId, searchKeyword = '', isProduct, userRole, us
     `;
     const inventoryParams = [productIds];
 
-    // LOGIC PHÂN QUYỀN: Nếu là Nhân viên (Không phải Manager), chỉ hiển thị tồn kho của cơ sở họ đang làm việc
-    if (String(userRole).toUpperCase() !== 'MANAGER' && userBranchId) {
-        inventoryQuery += ' AND i.branch_id = ?';
-        inventoryParams.push(userBranchId);
-    }
+    // Hiển thị tồn kho tất cả cơ sở cho cả MANAGER và STAFF
     inventoryQuery += ' ORDER BY i.branch_id ASC';
 
     const [inventories] = await masterPool.query(inventoryQuery, inventoryParams);
@@ -349,11 +345,7 @@ const getProductById = async (tenantId, productId, userRole, userBranchId) => {
     `;
     const inventoryParams = [productId];
 
-    if (String(userRole).toUpperCase() !== 'MANAGER' && userBranchId) {
-        inventoryQuery += ' AND i.branch_id = ?';
-        inventoryParams.push(userBranchId);
-    }
-
+    inventoryQuery += ' ORDER BY i.branch_id ASC';
     const [inventories] = await masterPool.query(inventoryQuery, inventoryParams);
 
     return {
@@ -395,7 +387,7 @@ const updateProduct = async (tenantId, productId, updateData, executorName, user
             if (updateData.sale_price === null || updateData.sale_price === '') throw new Error('sale_price không hợp lệ.');
             const listedPrice = updateData.price === undefined ? Number(products[0].price) : toNumber(updateData.price, 'price');
             const sellingPrice = updateData.sale_price === undefined ? Number(products[0].sale_price) : toNumber(updateData.sale_price, 'sale_price');
-            if (sellingPrice > listedPrice) throw new Error('sale_price không được lớn hơn price.');
+            if (String(userRole).toUpperCase() === 'MANAGER' && listedPrice > 0 && sellingPrice > listedPrice) throw new Error('sale_price không được lớn hơn price.');
         }
 
         const updateFields = [];

@@ -219,13 +219,12 @@ const writeBooking = async (tenantId, bookingId, body, actor, role, branchId, re
         if (bookingId !== null) {
             const [rows] = await connection.query(`SELECT *,DATE_FORMAT(arrival_date,'%Y-%m-%d') AS arrival_date FROM \`${db}\`.customer_bookings WHERE id=? AND deleted_at IS NULL FOR UPDATE`, [booking.id(bookingId, 'bookingId')]);
             old = rows[0];
-            if (!old || (role === 'STAFF' && Number(old.branch_id) !== Number(branchId))) throw Object.assign(new Error('Booking không tồn tại hoặc bạn không có quyền thao tác.'), { status: 404 });
+            if (!old) throw Object.assign(new Error('Booking không tồn tại hoặc bạn không có quyền thao tác.'), { status: 404 });
         }
         if (remove) {
             await connection.query(`UPDATE \`${db}\`.customer_bookings SET deleted_at=NOW(),deleted_by=?,updated_by=? WHERE id=?`, [actor, actor, old.id]);
         } else {
             const data = booking.normalize(role === 'STAFF' && !old && body && !Object.hasOwn(body, 'branch_id') ? { ...body, branch_id: branchId } : body, old);
-            if (role === 'STAFF' && data.branch_id !== Number(branchId)) throw Object.assign(new Error('Nhân viên chỉ được thao tác booking tại cơ sở trong token.'), { status: 403 });
             if (data.customer_type === 'NEW') data.customer_id = null;
             if (data.customer_type === 'NEW' && body && Object.hasOwn(body, 'customer_id') && (
                 (!old && body.customer_id != null)

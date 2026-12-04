@@ -1,10 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const inventoryImportController = require('../controllers/inventoryImportController');
-const { verifyToken } = require('../middlewares/auth');
+const { verifyToken, verifyManager } = require('../middlewares/auth');
 
-// Cho phép tất cả nhân sự đã đăng nhập truy cập vào module này
-router.use(verifyToken);
+// Chỉ MANAGER được truy cập module Nhập kho
+router.use(verifyToken, verifyManager);
 
 // Lấy danh sách & Chi tiết (Có hỗ trợ filter startDate, endDate)
 router.get('/', inventoryImportController.getList);

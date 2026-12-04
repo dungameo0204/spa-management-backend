@@ -74,10 +74,11 @@ const createAppointment = async (tenantId, appointmentData, executorName, userRo
         let { customer_id, branch_id, appointment_date, note } = appointmentData;
         const normalizedRole = String(userRole).toUpperCase();
 
-        if (normalizedRole === 'STAFF') {
+        if (normalizedRole === 'STAFF' && (branch_id === undefined || branch_id === null || branch_id === '')) {
             branch_id = userBranchId;
-        } else if (branch_id === undefined || branch_id === null || branch_id === '') {
-            throw new Error('Quản lý bắt buộc phải truyền branch_id để chọn cơ sở đặt lịch.');
+        }
+        if (branch_id === undefined || branch_id === null || branch_id === '') {
+            throw new Error('Bắt buộc phải truyền branch_id để chọn cơ sở đặt lịch.');
         }
 
         const customerId = toNumber(customer_id, 'customer_id', { min: 1, integer: true });
@@ -119,10 +120,7 @@ const getAppointments = async (tenantId, filters, userRole, userBranchId, view) 
     `;
     const params = [];
 
-    if (normalizedRole === 'STAFF') {
-        query += ' AND a.branch_id = ?';
-        params.push(toNumber(userBranchId, 'branch_id', { min: 1, integer: true }));
-    } else if (filters.branchId !== undefined && filters.branchId !== '') {
+    if (filters.branchId !== undefined && filters.branchId !== '') {
         query += ' AND a.branch_id = ?';
         params.push(toNumber(filters.branchId, 'branchId', { min: 1, integer: true }));
     }
@@ -170,11 +168,6 @@ const getAppointmentDetail = async (tenantId, appointmentId, userRole, userBranc
     `;
     const params = [toNumber(appointmentId, 'appointmentId', { min: 1, integer: true })];
 
-    if (normalizedRole === 'STAFF') {
-        query += ' AND a.branch_id = ?';
-        params.push(toNumber(userBranchId, 'branch_id', { min: 1, integer: true }));
-    }
-
     const [rows] = await masterPool.query(query, params);
     if (rows.length === 0) throw new Error('Lịch hẹn không tồn tại, đã bị xóa hoặc bạn không có quyền xem.');
     return (await attachContactNotes(dbName, [withCalculatedStatus(rows[0])]))[0];
@@ -196,9 +189,6 @@ const updateAppointment = async (tenantId, appointmentId, updateData, executorNa
             [id]
         );
         if (existingRows.length === 0) throw new Error('Lịch hẹn không tồn tại hoặc đã bị xóa.');
-        if (normalizedRole === 'STAFF' && Number(existingRows[0].branch_id) !== Number(userBranchId)) {
-            throw new Error('Bạn không có quyền sửa lịch hẹn của cơ sở khác.');
-        }
 
         const updateFields = [];
         const updateParams = [];
@@ -209,7 +199,7 @@ const updateAppointment = async (tenantId, appointmentId, updateData, executorNa
             updateFields.push('customer_id = ?');
             updateParams.push(customerId);
         }
-        if (updateData.branch_id !== undefined && normalizedRole === 'MANAGER') {
+        if (updateData.branch_id !== undefined) {
             const branchId = toNumber(updateData.branch_id, 'branch_id', { min: 1, integer: true });
             await ensureBranchExists(connection, dbName, branchId);
             updateFields.push('branch_id = ?');
@@ -254,9 +244,6 @@ const deleteAppointment = async (tenantId, appointmentId, executorName, userRole
         [id]
     );
     if (existingRows.length === 0) throw new Error('Lịch hẹn không tồn tại hoặc đã bị xóa.');
-    if (String(userRole).toUpperCase() === 'STAFF' && Number(existingRows[0].branch_id) !== Number(userBranchId)) {
-        throw new Error('Bạn không có quyền xóa lịch hẹn của cơ sở khác.');
-    }
 
     await masterPool.query(
         `UPDATE \`${dbName}\`.appointments SET deleted_at = NOW(), deleted_by = ? WHERE id = ?`,

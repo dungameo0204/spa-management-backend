@@ -51,7 +51,6 @@ const mutateContactNote = async (action, tenantId, appointmentId, noteId, data, 
             `SELECT branch_id FROM \`${dbName}\`.appointments WHERE id = ? AND deleted_at IS NULL FOR UPDATE`, [id]
         );
         if (!appointment) throw new Error('Lịch hẹn không tồn tại hoặc đã bị xóa.');
-        if (role === 'STAFF' && Number(appointment.branch_id) !== Number(userBranchId)) throw new Error('Bạn không có quyền sửa lịch hẹn của cơ sở khác.');
         let changedId = targetId;
         if (action === 'create') {
             const [insert] = await connection.query(

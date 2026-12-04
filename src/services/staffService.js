@@ -54,11 +54,8 @@ const getStaffs = async (tenantId, searchKeyword = '', userRole, userBranchId, f
     `;
     const params = [];
 
-    // 1. Phân quyền và Lọc theo Cơ sở (Branch)
-    if (userRole === 'STAFF') {
-        query += ` AND s.branch_id = ?`;
-        params.push(userBranchId);
-    } else if (filterBranchId) {
+    // 1. Lọc theo Cơ sở (Branch) nếu có filterBranchId
+    if (filterBranchId) {
         query += ` AND s.branch_id = ?`;
         params.push(filterBranchId);
     }

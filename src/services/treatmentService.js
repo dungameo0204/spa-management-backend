@@ -61,28 +61,58 @@ const matchingExecutionSql = (dbName, rootAlias, dates) => {
 // 2. LỊCH SỬ THỰC HIỆN BẤM BUỔI (TREATMENT HISTORY)
 // ==========================
 
+const invoiceMatchesTreatmentBranch = async (connection, dbName, invoiceId, treatmentId, targetBranchId) => {
+    if (invoiceId === undefined || invoiceId === null || invoiceId === '') return false;
+    const invId = Number(invoiceId);
+    if (!Number.isSafeInteger(invId) || invId < 1) return false;
+    const [[invoice]] = await connection.query(
+        `SELECT id, branch_id FROM \`${dbName}\`.invoices WHERE id = ? AND deleted_at IS NULL`,
+        [invId]
+    );
+    if (!invoice || Number(invoice.branch_id) !== Number(targetBranchId)) return false;
+    const [[linked]] = await connection.query(
+        `SELECT 1 AS ok FROM \`${dbName}\`.treatments t
+         WHERE (t.id = ? OR t.parent_treatment_id = ?) AND t.deleted_at IS NULL
+           AND (t.invoice_id = ? OR EXISTS (
+               SELECT 1 FROM \`${dbName}\`.treatment_purchases tp
+               WHERE tp.treatment_id = t.id AND tp.invoice_id = ? AND tp.deleted_at IS NULL
+           ))
+         LIMIT 1`,
+        [treatmentId, treatmentId, invId, invId]
+    );
+    return Boolean(linked);
+};
+
 const executeTreatmentSession = async (tenantId, historyData, executorName, userRole, userBranchId) => {
     const { note, signature } = normalizeSessionMetadata(historyData);
     const dbName = await getTenantDbName(tenantId);
     const connection = await masterPool.getConnection();
 
     try {
-        const { treatment_id, branch_id, execution_date, staffs, children } = historyData;
+        const { treatment_id, branch_id, execution_date, staffs, children, invoice_id } = historyData;
 
         const treatmentId = toNumber(treatment_id, 'treatment_id', { min: 1, integer: true });
         const normalizedRole = String(userRole).toUpperCase();
-        const branchId = normalizedRole === 'STAFF'
-            ? toNumber(userBranchId, 'branch_id', { min: 1, integer: true })
+        const requestedBranchId = branch_id === undefined || branch_id === null || branch_id === ''
+            ? undefined
             : toNumber(branch_id, 'branch_id', { min: 1, integer: true });
 
-        if (normalizedRole === 'MANAGER' && branch_id === undefined) {
+        if (normalizedRole === 'MANAGER' && requestedBranchId === undefined) {
             throw new Error('Tài khoản MANAGER bắt buộc phải truyền branch_id.');
         }
-        if (normalizedRole === 'STAFF' && branch_id !== undefined && Number(branch_id) !== branchId) {
-            throw new Error('Tài khoản STAFF chỉ được thực hiện liệu trình tại cơ sở trong token.');
-        }
+
+        let branchId = normalizedRole === 'STAFF'
+            ? (requestedBranchId ?? toNumber(userBranchId, 'branch_id', { min: 1, integer: true }))
+            : requestedBranchId;
 
         await connection.beginTransaction();
+
+        if (normalizedRole === 'STAFF' && Number(branchId) !== Number(userBranchId)) {
+            const allowedFromInvoice = await invoiceMatchesTreatmentBranch(connection, dbName, invoice_id, treatmentId, branchId);
+            if (!allowedFromInvoice) {
+                throw new Error('Tài khoản STAFF chỉ được thực hiện liệu trình tại cơ sở trong token.');
+            }
+        }
 
         // Group execution records one parent visit and one child history per selected child card.
         if (children !== undefined) {
@@ -223,7 +253,7 @@ const executeTreatmentSession = async (tenantId, historyData, executorName, user
 // Replace a parent visit's selected child services. Removed services remain soft-deleted/auditable.
 const updateGroupedExecution = async (tenantId, parentHistoryId, body, executorName, userRole, userBranchId) => {
     const parentId = toNumber(parentHistoryId, 'parentHistoryId', { min: 1, integer: true });
-    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['treatment_id', 'branch_id', 'execution_date', 'note', 'children'].includes(key))) throw Object.assign(new Error('Chỉ nhận treatment_id, branch_id, execution_date, note và children. Chữ ký của visit nhóm chỉ dùng endpoint /sign.'), { status: 400 });
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !['treatment_id', 'branch_id', 'execution_date', 'note', 'children', 'invoice_id'].includes(key))) throw Object.assign(new Error('Chỉ nhận treatment_id, branch_id, execution_date, note và children. Chữ ký của visit nhóm chỉ dùng endpoint /sign.'), { status: 400 });
     const { note } = normalizeSessionMetadata(body);
     const treatmentId = toNumber(body.treatment_id, 'treatment_id', { min: 1, integer: true });
     if (!Array.isArray(body.children) || body.children.length > 200) throw Object.assign(new Error('children phải là mảng từ 0 đến 200 dịch vụ con thực hiện.'), { status: 400 });
@@ -237,7 +267,7 @@ const updateGroupedExecution = async (tenantId, parentHistoryId, body, executorN
         if (new Set(staffIds).size !== staffIds.length) throw Object.assign(new Error('Không được chọn trùng nhân viên cho cùng dịch vụ.'), { status: 400 });
         selectedIds.add(childId); return { treatmentId: childId, staffIds };
     });
-    if (role === 'STAFF' && (body.branch_id !== undefined || body.execution_date !== undefined)) throw Object.assign(new Error('STAFF không được đổi cơ sở hoặc ngày thực hiện khi sửa lần thực hiện.'), { status: 403 });
+    if (role === 'STAFF' && body.branch_id !== undefined && Number(body.branch_id) !== Number(userBranchId)) throw Object.assign(new Error('STAFF không được đổi cơ sở khi sửa lần thực hiện.'), { status: 403 });
     const dbName = await getTenantDbName(tenantId), connection = await masterPool.getConnection();
     try {
         await connection.beginTransaction();
@@ -245,7 +275,10 @@ const updateGroupedExecution = async (tenantId, parentHistoryId, body, executorN
         const parent = parents[0];
         if (!parent) throw Object.assign(new Error('Lần thực hiện không tồn tại hoặc đã bị xóa.'), { status: 404 });
         if (parent.parent_history_id != null || Number(parent.treatment_id) !== treatmentId) throw Object.assign(new Error('parentHistoryId phải là history cha của treatment_id.'), { status: 400 });
-        if (role === 'STAFF' && Number(parent.branch_id) !== Number(userBranchId)) throw Object.assign(new Error('STAFF chỉ được sửa lần thực hiện tại cơ sở trong token.'), { status: 403 });
+        if (role === 'STAFF' && Number(parent.branch_id) !== Number(userBranchId)) {
+            const allowedFromInvoice = await invoiceMatchesTreatmentBranch(connection, dbName, body.invoice_id, treatmentId, parent.branch_id);
+            if (!allowedFromInvoice) throw Object.assign(new Error('STAFF chỉ được sửa lần thực hiện tại cơ sở trong token.'), { status: 403 });
+        }
         const branchId = body.branch_id === undefined ? Number(parent.branch_id) : toNumber(body.branch_id, 'branch_id', { min: 1, integer: true });
         const executionDate = body.execution_date === undefined ? parent.execution_date : body.execution_date;
         const [roots] = await connection.query(`SELECT * FROM \`${dbName}\`.treatments WHERE id=? AND deleted_at IS NULL FOR UPDATE`, [treatmentId]);
@@ -319,7 +352,7 @@ const updateGroupedExecution = async (tenantId, parentHistoryId, body, executorN
 const assignStaffToHistory = async (tenantId, historyId, staffData, executorName, userRole, userBranchId) => {
     const dbName = await getTenantDbName(tenantId);
     
-    const { staffs } = staffData;
+    const { staffs, invoice_id } = staffData;
     if (!Array.isArray(staffs)) throw new Error('staffs phải là một mảng.');
 
     const connection = await masterPool.getConnection();
@@ -333,7 +366,10 @@ const assignStaffToHistory = async (tenantId, historyId, staffData, executorName
         const history = histories[0];
         const normalizedRole = String(userRole).toUpperCase();
         if (normalizedRole === 'STAFF' && Number(history.branch_id) !== Number(userBranchId)) {
-            throw new Error('Bạn không có quyền thao tác trên lịch sử của cơ sở khác.');
+            const allowedFromInvoice = await invoiceMatchesTreatmentBranch(connection, dbName, invoice_id, history.treatment_id, history.branch_id);
+            if (!allowedFromInvoice) {
+                throw new Error('Bạn không có quyền thao tác trên lịch sử của cơ sở khác.');
+            }
         }
         const [existingStaffRows] = await connection.query(
             `SELECT staff_id FROM \`${dbName}\`.treatment_history_staffs WHERE treatment_history_id = ? AND deleted_at IS NULL`,
@@ -360,8 +396,8 @@ const assignStaffToHistory = async (tenantId, historyId, staffData, executorName
                 [staffId]
             );
             if (staffInfo.length === 0) throw new Error(`Nhân viên ID ${staffId} không tồn tại.`);
-            if (!allowHistorical && normalizedRole === 'STAFF' && Number(staffInfo[0].branch_id) !== Number(userBranchId)) {
-                throw new Error(`Nhân viên ID ${staffId} không thuộc cơ sở của tài khoản STAFF.`);
+            if (!allowHistorical && normalizedRole === 'STAFF' && Number(staffInfo[0].branch_id) !== Number(history.branch_id)) {
+                throw new Error(`Nhân viên ID ${staffId} không thuộc cơ sở của buổi thực hiện.`);
             }
             await connection.query(
                 `INSERT INTO \`${dbName}\`.treatment_history_staffs (treatment_history_id, staff_id, commission_amount_snapshot, created_by) VALUES (?, ?, ?, ?)`,
@@ -447,9 +483,6 @@ const deleteTreatmentHistory = async (tenantId, historyId, executorName, userRol
         const history = histories[0];
         if (String(userRole).toUpperCase() === 'STAFF' && Number(history.branch_id) !== Number(userBranchId)) {
             throw new Error('Bạn không có quyền thao tác trên lịch sử của cơ sở khác.');
-        }
-        if (String(userRole).toUpperCase() === 'STAFF' && !Number(history.is_today)) {
-            throw Object.assign(new Error('Nhân viên chỉ được hoàn tác buổi thực hiện trong ngày hôm nay.'), { status: 403 });
         }
         // Serialize cleanup with edits to this parent visit.
         if (history.parent_history_id != null) {

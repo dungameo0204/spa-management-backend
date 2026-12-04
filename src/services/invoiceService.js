@@ -145,15 +145,14 @@ const createInvoice = async (tenantId, invoiceData, executorName, userRole, user
         let { customer_id, branch_id, discount_percent = 0, discount_amount = 0, paid_amount = 0, wallet_used, payment_method, note, invoice_date, items } = invoiceData;
         note = normalizeInvoiceNote(note);
 
-        // 1. Phân quyền chi nhánh
-        if (String(userRole).toUpperCase() !== 'MANAGER') branch_id = userBranchId;
-        else if (!branch_id) throw new Error('Quản lý bắt buộc phải truyền branch_id để chọn cơ sở.');
+        // 1. Cơ sở lập hóa đơn (STAFF mặc định theo cơ sở trong token nhưng có thể chọn cơ sở khác)
+        if (!branch_id && String(userRole).toUpperCase() !== 'MANAGER') branch_id = userBranchId;
+        if (!branch_id) throw new Error('Bắt buộc phải truyền branch_id để chọn cơ sở.');
 
         const branchId = toNumber(branch_id, 'branch_id', { min: 1, integer: true });
         const customerId = toNumber(customer_id, 'customer_id', { min: 1, integer: true });
         const walletUsed = toNumber(wallet_used ?? 0, 'wallet_used', { min: 0 });
 
-        if (String(userRole).toUpperCase() !== 'MANAGER' && branchId !== userBranchId) throw new Error('Bạn không có quyền tạo hóa đơn cho cơ sở khác.');
         if (!Array.isArray(items) || items.length === 0) throw new Error('Hóa đơn phải có ít nhất một sản phẩm/dịch vụ.');
 
         await connection.beginTransaction();
@@ -298,9 +297,7 @@ const getInvoices = async (tenantId, filters, userRole, userBranchId) => {
     `;
     const params = [];
 
-    if (String(userRole).toUpperCase() !== 'MANAGER' && userBranchId) {
-        query += ' AND i.branch_id = ?'; params.push(userBranchId);
-    } else if (filters.branchId !== undefined) {
+    if (filters.branchId !== undefined && filters.branchId !== '') {
         query += ' AND i.branch_id = ?'; params.push(toNumber(filters.branchId, 'branchId', { min: 1, integer: true }));
     }
 
@@ -356,8 +353,6 @@ const getInvoiceDetail = async (tenantId, invoiceId, userRole, userBranchId) => 
     `;
     const params = [invoiceId];
 
-    if (String(userRole).toUpperCase() !== 'MANAGER' && userBranchId) { query += ' AND i.branch_id = ?'; params.push(userBranchId); }
-
     const [headers] = await masterPool.query(query, params);
     if (headers.length === 0) throw new Error('Hóa đơn không tồn tại hoặc đã bị xóa.');
     const invoice = headers[0];
@@ -405,7 +400,6 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
         if (headers.length === 0) throw new Error('Hóa đơn không tồn tại hoặc đã bị xóa.');
         
         const oldInvoice = headers[0];
-        if (String(userRole).toUpperCase() !== 'MANAGER' && oldInvoice.branch_id !== userBranchId) throw new Error('Bạn không có quyền sửa hóa đơn của cơ sở khác.');
         const oldNote = normalizeInvoiceNote(oldInvoice.note);
         const newNote = updateData.note === undefined ? oldNote : normalizeInvoiceNote(updateData.note);
         await ensureInvoiceHasNoDebtPayments(connection, dbName, invoiceId, 'sửa');
@@ -703,7 +697,6 @@ const deleteInvoice = async (tenantId, invoiceId, executorName, userRole, userBr
         if (headers.length === 0) throw new Error('Hóa đơn không tồn tại hoặc đã bị xóa.');
 
         const oldInvoice = headers[0];
-        if (String(userRole).toUpperCase() !== 'MANAGER' && oldInvoice.branch_id !== userBranchId) throw new Error('Bạn không có quyền xóa hóa đơn của cơ sở khác.');
         await ensureInvoiceHasNoDebtPayments(connection, dbName, invoiceId, 'xóa');
         await purchases.revokeInvoice(connection, dbName, invoiceId, executorName);
 
