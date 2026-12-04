@@ -292,9 +292,6 @@ const updateGroupedExecution = async (tenantId, parentHistoryId, body, executorN
         if (oldByTreatment.size !== oldHistories.length) throw Object.assign(new Error('Dữ liệu history con của lần thực hiện không hợp lệ.'), { status: 409 });
         for (const child of selected) { const card = cardById.get(child.treatmentId); if (!oldByTreatment.has(child.treatmentId) && card.remaining_sessions !== null && Number(card.remaining_sessions) <= 0) throw Object.assign(new Error(`Dịch vụ ${card.product_name} đã hết buổi.`), { status: 409 }); }
         const removed = oldHistories.filter(history => !selectedIds.has(Number(history.treatment_id)));
-        if (role === 'STAFF' && removed.some(history => !Number(history.is_today))) {
-            throw Object.assign(new Error('Nhân viên chỉ được hoàn tác buổi thực hiện trong ngày hôm nay.'), { status: 403 });
-        }
         for (const history of removed) {
             await connection.query(`UPDATE \`${dbName}\`.treatment_history_staffs SET deleted_at=NOW(),deleted_by=? WHERE treatment_history_id=? AND deleted_at IS NULL`, [executorName, history.id]);
             await connection.query(`UPDATE \`${dbName}\`.treatment_history SET deleted_at=NOW(),deleted_by=? WHERE id=? AND parent_history_id=? AND deleted_at IS NULL`, [executorName, history.id, parentId]);

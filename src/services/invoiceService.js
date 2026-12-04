@@ -65,7 +65,7 @@ const validateConsultants = async (connection, dbName, consultants, itemFinalPri
         );
         if (staffs.length === 0) throw new Error(`Nhân viên tư vấn ID ${staffId} không tồn tại.`);
         if (!allowHistorical && normalizedRole === 'STAFF' && Number(staffs[0].branch_id) !== Number(userBranchId)) {
-            throw new Error(`Nhân viên tư vấn ID ${staffId} không thuộc cơ sở của tài khoản STAFF.`);
+            throw new Error(`Nhân viên tư vấn ID ${staffId} không thuộc cơ sở lập hóa đơn.`);
         }
 
         totalRevenueAmount += revenueAmount;
@@ -184,7 +184,7 @@ const createInvoice = async (tenantId, invoiceData, executorName, userRole, user
             const itemGross = quantity * unitPrice;
             const itemFinalPrice = itemGross - (itemGross * itemDiscountPercent / 100) - itemDiscountAmount;
             if (itemFinalPrice < 0) throw new Error(`Chiết khấu của '${product.name}' vượt quá thành tiền.`);
-            const consultants = await validateConsultants(connection, dbName, item.consultants, itemFinalPrice, userRole, userBranchId);
+            const consultants = await validateConsultants(connection, dbName, item.consultants, itemFinalPrice, userRole, branchId);
 
             grossAmount += itemFinalPrice;
 
@@ -439,6 +439,13 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
 
         // 2. Tính toán Hóa đơn mới
         const newCustomerId = updateData.customer_id ? toNumber(updateData.customer_id, 'customer_id', { min: 1, integer: true }) : oldInvoice.customer_id;
+        const newBranchId = updateData.branch_id !== undefined && updateData.branch_id !== null && updateData.branch_id !== ''
+            ? toNumber(updateData.branch_id, 'branch_id', { min: 1, integer: true })
+            : Number(oldInvoice.branch_id);
+        if (newBranchId !== Number(oldInvoice.branch_id)) {
+            const [branches] = await connection.query(`SELECT id FROM \`${dbName}\`.branches WHERE id = ? AND deleted_at IS NULL`, [newBranchId]);
+            if (branches.length === 0) throw new Error('Chi nhánh mới không tồn tại hoặc đã bị xóa.');
+        }
         const [newCustomers] = await connection.query(`SELECT id, wallet_balance FROM \`${dbName}\`.customers WHERE id = ? AND deleted_at IS NULL FOR UPDATE`, [newCustomerId]);
         if (newCustomers.length === 0) throw new Error('Khách hàng mới không tồn tại.');
         
@@ -471,7 +478,7 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
             const itemGross = quantity * unitPrice;
             const itemFinalPrice = itemGross - (itemGross * itemDiscountPercent / 100) - itemDiscountAmount;
             if (itemFinalPrice < 0) throw new Error(`Chiết khấu của '${products[0].name}' vượt quá thành tiền.`);
-            const consultants = await validateConsultants(connection, dbName, item.consultants, itemFinalPrice, userRole, userBranchId, existingConsultantStaffIds);
+            const consultants = await validateConsultants(connection, dbName, item.consultants, itemFinalPrice, userRole, newBranchId, existingConsultantStaffIds);
             grossAmount += itemFinalPrice;
 
             normalizedItems.push({
@@ -606,8 +613,8 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
 
         // 3. Update retained lines in place; insert only genuinely new lines.
         await connection.query(
-            `UPDATE \`${dbName}\`.invoices SET customer_id = ?, total_amount = ?, discount_percent = ?, discount_amount = ?, paid_amount = ?, wallet_used = ?, debt_amount = ?, payment_method = ?, note = ?, invoice_date = COALESCE(?, invoice_date), updated_by = ? WHERE id = ?`,
-            [newCustomerId, totalAmount, invDiscountPercent, invDiscountAmount, paid, newWalletUsed, debtAmount, basePaymentMethod, newNote, updateData.invoice_date || null, executorName, invoiceId]
+            `UPDATE \`${dbName}\`.invoices SET customer_id = ?, branch_id = ?, total_amount = ?, discount_percent = ?, discount_amount = ?, paid_amount = ?, wallet_used = ?, debt_amount = ?, payment_method = ?, note = ?, invoice_date = COALESCE(?, invoice_date), updated_by = ? WHERE id = ?`,
+            [newCustomerId, newBranchId, totalAmount, invDiscountPercent, invDiscountAmount, paid, newWalletUsed, debtAmount, basePaymentMethod, newNote, updateData.invoice_date || null, executorName, invoiceId]
         );
 
         for (const item of normalizedItems) {
@@ -648,7 +655,7 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
                 await recalculateTreatmentCommissions(connection, dbName, change.oldTreatment.id, executorName);
             }
             if (item.is_product === 1) {
-                await adjustInventory(connection, dbName, oldInvoice.branch_id, item.product_id, -item.quantity, executorName);
+                await adjustInventory(connection, dbName, newBranchId, item.product_id, -item.quantity, executorName);
             }
         }
         const retainedOldItemIds = new Set(normalizedItems.filter(item => item.previous_invoice_item_id != null).map(item => Number(item.previous_invoice_item_id)));

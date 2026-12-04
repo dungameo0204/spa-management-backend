@@ -87,7 +87,7 @@ const attach = async (executor, db, roots, { histories = false, executionStartDa
         historyQuery += ' ORDER BY th.execution_date DESC, th.id DESC';
         const [rows] = await executor.query(historyQuery, historyParams);
         let staffs = [];
-        if (rows.length) [staffs] = await executor.query(`SELECT ths.*,s.fullname AS staff_name FROM \`${db}\`.treatment_history_staffs ths
+        if (rows.length) [staffs] = await executor.query(`SELECT ths.*,s.fullname AS staff_name,s.deleted_at AS staff_deleted_at FROM \`${db}\`.treatment_history_staffs ths
             JOIN \`${db}\`.staffs s ON s.id=ths.staff_id WHERE ths.treatment_history_id IN (?) AND ths.deleted_at IS NULL ORDER BY ths.id`, [rows.map(h => h.id)]);
         const byId = new Map(rows.map(history => [Number(history.id), { ...history, staffs: staffs.filter(staff => Number(staff.treatment_history_id) === Number(history.id)), children: [] }]));
         for (const history of byId.values()) {
