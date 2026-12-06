@@ -4,6 +4,10 @@ const state = { calls: [] };
 const query = async (sql, params = []) => {
     state.calls.push({ sql, params });
     if (sql.includes('.branches WHERE')) return [[{ id: 2 }]];
+    if (sql.includes('.customer_wallet_logs WHERE id = ? AND deleted_at IS NULL FOR UPDATE')) {
+        return [[{ id: 11, customer_id: 1, branch_id: 2, paid_amount: 100, bonus_percent: 0, bonus_amount: 0, total_received: 100, payment_method: 'CASH', note: null, created_at: '2026-11-01 09:00:00' }]];
+    }
+    if (sql.includes('.customers') && sql.includes('WHERE id IN (?)')) return [[{ id: 1, wallet_balance: 500 }]];
     if (sql.includes('.customers WHERE id = ? AND deleted_at IS NULL FOR UPDATE')) return [[{ id: 1, wallet_balance: 500 }]];
     if (sql.startsWith('INSERT INTO')) return [{ insertId: 11 }];
     if (sql.startsWith('UPDATE')) return [{ affectedRows: 1 }];
@@ -21,10 +25,11 @@ require.cache[databasePath] = { id: databasePath, filename: databasePath, loaded
     getTenantDbName: async () => 'test_tenant',
     masterPool: { getConnection: async () => connection }
 } };
-const { createWalletLog } = require('../src/services/customerWalletLogService');
+const { createWalletLog, updateWalletLog } = require('../src/services/customerWalletLogService');
 const payload = { customer_id: 1, branch_id: 2, paid_amount: 100 };
 const reset = () => { state.calls = []; };
 const insertCall = () => state.calls.find(call => call.sql.startsWith('INSERT INTO'));
+const walletUpdateCall = () => state.calls.find(call => call.sql.includes('UPDATE `test_tenant`.customer_wallet_logs'));
 
 (async () => {
     reset();
@@ -52,5 +57,31 @@ const insertCall = () => state.calls.find(call => call.sql.startsWith('INSERT IN
         await assert.rejects(createWalletLog(1, { ...payload, created_at: createdAt }, 'tester', 'STAFF', 2), /Nhân viên không được gửi/);
         assert.equal(state.calls.length, 0);
     }
-    console.log('PASS: wallet logs accept validated manager created_at, default to NOW(), and reject STAFF date input');
+
+    reset();
+    await updateWalletLog(1, 11, { ...payload, created_at: '2026-11-15' }, 'tester', 'MANAGER');
+    assert.match(walletUpdateCall().sql, /created_at = \?, updated_by = \?/);
+    assert.equal(walletUpdateCall().params.at(-3), '2026-11-15 00:00:00');
+    assert.ok(state.calls.some(call => call.sql === 'COMMIT'));
+
+    reset();
+    await updateWalletLog(1, 11, { ...payload, created_at: '2026-11-15 16:45:00' }, 'tester', 'MANAGER');
+    assert.equal(walletUpdateCall().params.at(-3), '2026-11-15 16:45:00');
+
+    reset();
+    await updateWalletLog(1, 11, payload, 'tester', 'MANAGER');
+    assert.doesNotMatch(walletUpdateCall().sql, /created_at = \?/);
+
+    for (const createdAt of ['invalid', '2026-02-29', null, '']) {
+        reset();
+        await assert.rejects(updateWalletLog(1, 11, { ...payload, created_at: createdAt }, 'tester', 'MANAGER'), /created_at/);
+        assert.equal(state.calls.length, 0);
+    }
+
+    for (const createdAt of [undefined, null, '', '2026-11-15']) {
+        reset();
+        await assert.rejects(updateWalletLog(1, 11, { ...payload, created_at: createdAt }, 'tester', 'STAFF', 2), /Nhân viên không được gửi/);
+        assert.equal(state.calls.length, 0);
+    }
+    console.log('PASS: wallet logs accept validated manager created_at on create/update, default to NOW(), and reject STAFF date input');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -168,6 +168,9 @@ const createWalletLog = async (tenantId, walletData, executorName, userRole, use
 };
 
 const updateWalletLog = async (tenantId, walletLogId, updateData, executorName, userRole, userBranchId) => {
+    assertStaffDateFieldsAbsent(userRole, updateData, 'created_at');
+    const hasCreatedAt = Object.prototype.hasOwnProperty.call(updateData, 'created_at');
+    const createdAt = hasCreatedAt ? normalizeCreatedAt(updateData.created_at) : null;
     const dbName = await getTenantDbName(tenantId);
     const connection = await masterPool.getConnection();
 
@@ -236,12 +239,17 @@ const updateWalletLog = async (tenantId, walletLogId, updateData, executorName, 
             );
         }
 
-        await connection.query(
-            `UPDATE \`${dbName}\`.customer_wallet_logs
-             SET customer_id = ?, branch_id = ?, paid_amount = ?, bonus_percent = ?, bonus_amount = ?, total_received = ?, payment_method = ?, note = ?, updated_by = ?
-             WHERE id = ?`,
-            [customerId, branchId, paidAmount, bonusPercent, bonusAmount, totalReceived, paymentMethod, note, executorName, normalizedWalletLogId]
-        );
+        const updateSql = hasCreatedAt
+            ? `UPDATE \`${dbName}\`.customer_wallet_logs
+               SET customer_id = ?, branch_id = ?, paid_amount = ?, bonus_percent = ?, bonus_amount = ?, total_received = ?, payment_method = ?, note = ?, created_at = ?, updated_by = ?
+               WHERE id = ?`
+            : `UPDATE \`${dbName}\`.customer_wallet_logs
+               SET customer_id = ?, branch_id = ?, paid_amount = ?, bonus_percent = ?, bonus_amount = ?, total_received = ?, payment_method = ?, note = ?, updated_by = ?
+               WHERE id = ?`;
+        const updateParams = hasCreatedAt
+            ? [customerId, branchId, paidAmount, bonusPercent, bonusAmount, totalReceived, paymentMethod, note, createdAt, executorName, normalizedWalletLogId]
+            : [customerId, branchId, paidAmount, bonusPercent, bonusAmount, totalReceived, paymentMethod, note, executorName, normalizedWalletLogId];
+        await connection.query(updateSql, updateParams);
 
         await connection.commit();
         return {
