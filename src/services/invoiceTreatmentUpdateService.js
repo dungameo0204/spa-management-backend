@@ -52,7 +52,10 @@ const reconcileGroup = async (connection, db, root, cards, config, customerId, a
         const next = desired.find(entry => entry.product_id === Number(child.product_id));
         if (!next || next.total_sessions === 0) {
             if (counts.get(child.id) > 0 || child.closed_at) throw new Error(`Không thể xóa liệu trình ID ${child.id} đã được sử dụng hoặc đã ký.`);
-            await purchases.revokeTreatmentInvoiceItem(connection, db, child.id, source.invoiceId, source.invoiceItemId, actor);
+            const revoked = await purchases.revokeTreatmentInvoiceItem(connection, db, child.id, source.invoiceId, source.invoiceItemId, actor);
+            if (!revoked.deletedTreatmentIds.includes(Number(child.id))) {
+                await connection.query(`UPDATE \`${db}\`.treatments SET parent_treatment_id=NULL,updated_by=? WHERE id=? AND deleted_at IS NULL`, [actor, child.id]);
+            }
         } else {
             if (config !== undefined) {
                 await purchases.replaceInvoiceItemContribution(connection, db, child, source.invoiceId,

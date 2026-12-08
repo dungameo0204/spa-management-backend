@@ -23,20 +23,17 @@ const loadCommissionBase = async (connection, dbName, treatmentId, roleId) => {
     let invoiceSnapshotPrice = row.snapshot_price;
     let invoiceQuantity = row.quantity;
     if (!ownSnapshot && invoiceSnapshotPrice == null) {
-        // Older invoice amendments replaced invoice_items and could leave treatments pointing at
-        // a soft-deleted line. Recover only from the card's own purchase ledger, never from a
-        // same-product invoice line selected by guesswork.
+        // Older invoice amendments or merged-card revocations could leave treatments pointing at
+        // a soft-deleted line. Recover from the card's active purchase ledger (latest active purchase).
         const [sources] = await connection.query(
             `SELECT ii.snapshot_price,ii.quantity FROM \`${dbName}\`.treatment_purchases tp
              JOIN \`${dbName}\`.invoice_items ii ON ii.id=tp.invoice_item_id AND ii.deleted_at IS NULL
-             WHERE tp.treatment_id=? AND tp.invoice_id=? AND ii.invoice_id=? AND ii.product_id=?
-               AND tp.deleted_at IS NULL ORDER BY tp.id FOR UPDATE`,
-            [treatmentId, row.invoice_id, row.invoice_id, row.product_id]
+             WHERE tp.treatment_id=? AND ii.invoice_id=tp.invoice_id AND ii.product_id=?
+               AND tp.deleted_at IS NULL ORDER BY tp.id DESC FOR UPDATE`,
+            [treatmentId, row.product_id]
         );
-        if (sources.length !== 1) {
-            throw new Error(sources.length
-                ? 'Thẻ có nhiều nguồn dòng hóa đơn phù hợp; cần đối soát invoice_item_id.'
-                : 'Thẻ chưa liên kết dòng hóa đơn; cần đối soát invoice_item_id.');
+        if (!sources.length) {
+            throw new Error('Thẻ chưa liên kết dòng hóa đơn; cần đối soát invoice_item_id.');
         }
         invoiceSnapshotPrice = sources[0].snapshot_price;
         invoiceQuantity = sources[0].quantity;

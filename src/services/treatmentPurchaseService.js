@@ -54,8 +54,15 @@ const applySources = async (connection, db, card, sources, actor) => {
             WHERE id=? AND deleted_at IS NULL`, [actor, card.id]);
         return { deleted: true, used, ...next };
     }
-    await connection.query(`UPDATE \`${db}\`.treatments SET total_sessions=?,remaining_sessions=?,updated_by=?
-        WHERE id=? AND deleted_at IS NULL`, [next.totalSessions, next.remainingSessions, actor, card.id]);
+    const activeLinked = sources.find(source => source.invoice_id != null && source.invoice_item_id != null);
+    const keepCurrentLink = card.invoice_item_id != null && sources.some(source => Number(source.invoice_item_id) === Number(card.invoice_item_id));
+    if (!keepCurrentLink && activeLinked) {
+        await connection.query(`UPDATE \`${db}\`.treatments SET total_sessions=?,remaining_sessions=?,invoice_id=?,invoice_item_id=?,updated_by=?
+            WHERE id=? AND deleted_at IS NULL`, [next.totalSessions, next.remainingSessions, activeLinked.invoice_id, activeLinked.invoice_item_id, actor, card.id]);
+    } else {
+        await connection.query(`UPDATE \`${db}\`.treatments SET total_sessions=?,remaining_sessions=?,updated_by=?
+            WHERE id=? AND deleted_at IS NULL`, [next.totalSessions, next.remainingSessions, actor, card.id]);
+    }
     return { deleted: false, used, ...next };
 };
 
@@ -99,7 +106,7 @@ const merge = async (connection, db, treatment, addedSessions, actor, source = {
 
 const revoke = async (connection, db, whereSql, whereParams, actor) => {
     const [purchases] = await connection.query(`SELECT p.id,p.treatment_id,p.total_sessions,t.product_id,product.name AS product_name,t.total_sessions AS card_total,t.remaining_sessions,
-            t.closed_at,t.closure_signature_svg,t.parent_treatment_id,parent.closed_at AS parent_closed_at,parent.closure_signature_svg AS parent_signature
+            t.invoice_id,t.invoice_item_id,t.closed_at,t.closure_signature_svg,t.parent_treatment_id,parent.closed_at AS parent_closed_at,parent.closure_signature_svg AS parent_signature
         FROM \`${db}\`.treatment_purchases p
         LEFT JOIN \`${db}\`.treatments t ON t.id=p.treatment_id
         LEFT JOIN \`${db}\`.products product ON product.id=t.product_id
@@ -122,6 +129,13 @@ const revoke = async (connection, db, whereSql, whereParams, actor) => {
                 WHERE id=? AND deleted_at IS NULL`, [actor, source.id]);
         }
         if (!remainingSources.length) deletedTreatmentIds.push(treatmentId);
+    }
+    if (deletedTreatmentIds.length) {
+        await connection.query(
+            `UPDATE \`${db}\`.treatments SET parent_treatment_id=NULL,updated_by=?
+             WHERE parent_treatment_id IN (?) AND deleted_at IS NULL`,
+            [actor, deletedTreatmentIds]
+        );
     }
     return { purchases, deletedTreatmentIds };
 };
