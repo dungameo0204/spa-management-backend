@@ -94,8 +94,7 @@ const upload = async (tenant, customer, session, body, files, actor) => {
     const ctx = await scope(tenant, customer, session);
     const data = metadata(body, { required: !ctx.sessionId, append: !!ctx.sessionId });
     if (!files?.length || files.length > storage.MAX_FILES) throw error(400, 'Mỗi lần upload cần từ 1 đến 10 ảnh.');
-    const validated = [];
-    for (const file of files) validated.push(await storage.validateFile(file));
+    const validated = await Promise.all(files.map(file => storage.validateFile(file)));
     const connection = await masterPool.getConnection();
     const moved = [];
     let committed = false;

@@ -101,14 +101,25 @@ const detectImageType = bytes => {
 };
 
 const validateFile = async file => {
-    const bytes = await fs.readFile(file.path); // bounded to 10 MiB by multipart limits
-    if (!bytes.length || bytes.length > MAX_FILE_SIZE) throw error(413, 'Mỗi ảnh tối đa 10 MB.');
+    const handle = await fs.open(file.path, 'r');
+    let size = 0;
+    let bytes;
+    try {
+        const stat = await handle.stat();
+        size = stat.size;
+        if (!size || size > MAX_FILE_SIZE) throw error(413, 'Mỗi ảnh tối đa 10 MB.');
+        const headerLen = Math.min(64, size);
+        bytes = Buffer.allocUnsafe(headerLen);
+        await handle.read(bytes, 0, headerLen, 0);
+    } finally {
+        await handle.close();
+    }
     const type = detectImageType(bytes);
     const declared = normalizeMime(file.mimetype);
     const compatibleHeif = type && ((type.mime === 'image/heic' && declared === 'image/heif') || (type.mime === 'image/heif' && declared === 'image/heic'));
     const mimeOk = !declared || declared === 'application/octet-stream' || (type && (declared === type.mime || compatibleHeif));
     if (!type || !mimeOk) throw error(400, 'Nội dung file không khớp định dạng ảnh hợp lệ.');
-    return { ...file, ...type, size: bytes.length, originalname: Array.from(path.basename(file.originalname).replace(/[\x00-\x1f\x7f]/g, '')).slice(0, 255).join('') };
+    return { ...file, ...type, size, originalname: Array.from(path.basename(file.originalname).replace(/[\x00-\x1f\x7f]/g, '')).slice(0, 255).join('') };
 };
 const newRelativePath = (tenant, customer, session, ext) =>
     `tenants/${tenant}/customers/${customer}/${session}/${randomUUID()}.${ext}`;
