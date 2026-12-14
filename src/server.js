@@ -26,7 +26,10 @@ const systemRoutes = require('./routes/systemRoutes');
 
 // Middlewares cơ bản
 const config = getServerConfig();
-app.use(config.allowedOrigins ? cors({ origin: config.allowedOrigins }) : cors());
+const corsOptions = config.allowedOrigins
+    ? { origin: config.allowedOrigins, maxAge: 86400 }
+    : { maxAge: 86400 };
+app.use(cors(corsOptions));
 app.use(express.json()); // Giúp Node.js đọc được dữ liệu JSON từ Frontend gửi lên
 app.get('/health', createHealthHandler(masterPool));
 

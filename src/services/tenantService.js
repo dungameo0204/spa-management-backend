@@ -1,4 +1,4 @@
-const { masterPool } = require('../config/database');
+const { masterPool, invalidateTenantDbCache } = require('../config/database');
 const { paginateQuery } = require('../utils/pagination');
 const bcrypt = require('bcryptjs');
 
@@ -231,6 +231,7 @@ const deleteTenant = async (tenantId, executorName) => {
         );
 
         await connection.commit();
+        invalidateTenantDbCache(tenantId);
         return { id: tenantId, deleted_at: now };
     } catch (error) {
         await connection.rollback();
@@ -268,6 +269,7 @@ const restoreTenant = async (tenantId, executorName) => {
         );
 
         await connection.commit();
+        invalidateTenantDbCache(tenantId);
         return { id: tenantId, message: 'Khôi phục thành công' };
     } catch (error) {
         await connection.rollback();

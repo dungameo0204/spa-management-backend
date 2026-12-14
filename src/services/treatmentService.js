@@ -650,9 +650,11 @@ const getTreatmentsByCustomer = async (tenantId, filters = {}) => {
             ${rootWhere} AND t.customer_id=c.id
         )`;
     const allParams = [...customerParams, ...params];
-    const [countRows] = await masterPool.query(`SELECT COUNT(*) AS total FROM (${customerBase}) AS customer_count`, allParams);
+    const [[countRows], [customers]] = await Promise.all([
+        masterPool.query(`SELECT COUNT(*) AS total FROM (${customerBase}) AS customer_count`, allParams),
+        masterPool.query(`${customerBase} ORDER BY c.id DESC LIMIT ? OFFSET ?`, [...allParams, pageSize, offset])
+    ]);
     const total = Number(countRows[0].total);
-    const [customers] = await masterPool.query(`${customerBase} ORDER BY c.id DESC LIMIT ? OFFSET ?`, [...allParams, pageSize, offset]);
     if (!customers.length) return { total, page, pageSize, totalPages: Math.ceil(total / pageSize), data: [] };
 
     const customerIds = customers.map(customer => customer.id);

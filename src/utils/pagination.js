@@ -13,9 +13,11 @@ const respondListError = (res, error) => res.status(error.status === 400 ? 400 :
 // baseQuery excludes ORDER BY so the count sees exactly the same filters/joins/permissions.
 const paginateQuery = async (pool, baseQuery, params, orderBy, pagination) => {
     const { page, pageSize, offset } = parsePagination(pagination);
-    const [countRows] = await pool.query(`SELECT COUNT(*) AS total FROM (${baseQuery}) AS page_count`, params);
+    const [[countRows], [data]] = await Promise.all([
+        pool.query(`SELECT COUNT(*) AS total FROM (${baseQuery}) AS page_count`, params),
+        pool.query(`${baseQuery} ORDER BY ${orderBy} LIMIT ? OFFSET ?`, [...params, pageSize, offset])
+    ]);
     const total = Number(countRows[0].total);
-    const [data] = await pool.query(`${baseQuery} ORDER BY ${orderBy} LIMIT ? OFFSET ?`, [...params, pageSize, offset]);
     return { total, page, pageSize, totalPages: Math.ceil(total / pageSize), data };
 };
 

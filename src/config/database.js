@@ -8,8 +8,10 @@ const dbConfig = {
     password: process.env.DB_PASSWORD,
     // pool settings để tối ưu hiệu suất, tái sử dụng kết nối
     waitForConnections: true,
-    connectionLimit: 10,
-    queueLimit: 0
+    connectionLimit: 20,
+    queueLimit: 0,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000
 };
 
 // 2. Tạo kết nối CỐ ĐỊNH đến Database Hệ Thống (Master)
@@ -19,27 +21,50 @@ const masterPool = mysql.createPool({
     database: process.env.DB_SYSTEM_NAME
 });
 
-// 3. Cơ chế LƯU TRỮ KẾT NỐI (Connection Pooling cho Tenants)
-// Chúng ta dùng một Object (Map) để ghi nhớ các kết nối tới từng Spa.
-// Ví dụ: khi Spa Ngọc Lan đăng nhập lần đầu, kết nối được tạo ra và cất vào đây.
-// Lần sau họ bấm thao tác khác, Backend không cần mất công tạo lại kết nối mới.
+// 3. Cache tên database theo tenantId (TTL 60 giây) để tránh truy vấn lặp bảng tenants trên mọi API
+const TENANT_DB_CACHE_TTL_MS = 60 * 1000;
+const tenantDbCache = new Map();
+let tenantDbCacheVersion = 0;
 
-// HÀM MỚI: Lấy connection trỏ thẳng vào Database của từng Spa
+const invalidateTenantDbCache = (tenantId) => {
+    tenantDbCacheVersion += 1;
+    if (tenantId === undefined || tenantId === null) {
+        tenantDbCache.clear();
+        return;
+    }
+    tenantDbCache.delete(Number(tenantId));
+};
+
+// HÀM MỚI: Lấy tên Database của từng Spa (có cache 60 giây)
 const getTenantDbName = async (tenantId) => {
-    // 1. Chỉ định rõ db_system_master.tenants để không bao giờ bị nhầm
+    const key = Number(tenantId);
+    const now = Date.now();
+    const cached = tenantDbCache.get(key);
+    if (cached && cached.expiresAt > now) {
+        return cached.dbName;
+    }
+
+    const versionBeforeQuery = tenantDbCacheVersion;
+    // Chỉ định rõ db_system_master.tenants để không bao giờ bị nhầm
     const [tenants] = await masterPool.query(
         'SELECT database_name FROM db_system_master.tenants WHERE id = ? AND deleted_at IS NULL',
         [tenantId]
     );
 
     if (tenants.length === 0) {
+        tenantDbCache.delete(key);
         throw new Error('Spa không tồn tại hoặc đã bị khóa!');
     }
 
-    return tenants[0].database_name; // Ví dụ trả về: "db_spa_1234_abcd"
+    const dbName = tenants[0].database_name; // Ví dụ trả về: "db_spa_1234_abcd"
+    if (versionBeforeQuery === tenantDbCacheVersion) {
+        tenantDbCache.set(key, { dbName, expiresAt: Date.now() + TENANT_DB_CACHE_TTL_MS });
+    }
+    return dbName;
 };
 
 module.exports = {
     masterPool,
-    getTenantDbName
+    getTenantDbName,
+    invalidateTenantDbCache
 };
