@@ -29,6 +29,10 @@ async function main() {
         const heicFile = path.join(directory, 'iphone.heic');
         await fs.writeFile(heicFile, Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypheic\x00\x00\x00\x00mif1heic', 'ascii')]));
         assert.equal((await storage.validateFile({ path: heicFile, mimetype: 'application/octet-stream', originalname: 'iphone.heic' })).ext, 'heic');
+        assert.equal(storage.validateBuffer({ buffer: png, mimetype: 'image/png', originalname: 'mem.png' }).ext, 'png');
+        await storage.ensureDir('tenants/1/customers/2/3');
+        await storage.writeBuffer(png, 'tenants/1/customers/2/3/direct.png');
+        assert.ok((await fs.stat(storage.resolveFile('tenants/1/customers/2/3/direct.png'))).size === png.length);
         await fs.writeFile(file, '<svg onload="alert(1)"></svg>');
         await assert.rejects(storage.validateFile(input), /không khớp/);
         await storage.cleanup(directory);

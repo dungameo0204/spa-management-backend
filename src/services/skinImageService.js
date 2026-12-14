@@ -90,15 +90,18 @@ const list = async (tenant, customer, filters) => {
     return page;
 };
 
-const upload = async (tenant, customer, session, body, files, actor) => {
+const upload = async (tenant, customer, session, body, files, actor, timing = {}) => {
     const ctx = await scope(tenant, customer, session);
     const data = metadata(body, { required: !ctx.sessionId, append: !!ctx.sessionId });
     if (!files?.length || files.length > storage.MAX_FILES) throw error(400, 'Mỗi lần upload cần từ 1 đến 10 ảnh.');
-    const validated = await Promise.all(files.map(file => storage.validateFile(file)));
+    const tValidate = Date.now();
+    const validated = await Promise.all(files.map(file => (file.buffer ? storage.validateBuffer(file) : storage.validateFile(file))));
+    timing.validateMs = Date.now() - tValidate;
     const connection = await masterPool.getConnection();
-    const moved = [];
+    const written = [];
     let committed = false;
     try {
+        const tDbStart = Date.now();
         await connection.beginTransaction();
         await customerCheck(connection, ctx, true);
         if (ctx.sessionId) await sessionCheck(connection, ctx, true);
@@ -108,33 +111,51 @@ const upload = async (tenant, customer, session, body, files, actor) => {
             ctx.sessionId = insert.insertId;
         }
         const [[last]] = await connection.query(`SELECT COALESCE(MAX(sort_order),-1) AS last_order FROM \`${ctx.db}\`.customer_skin_images WHERE session_id=?`, [ctx.sessionId]);
-        let order = Number(last.last_order) + 1;
-        const images = [];
-        for (const file of validated) {
-            const relative = storage.newRelativePath(ctx.tenantId, ctx.customerId, ctx.sessionId, file.ext);
-            await storage.move(file.path, relative);
-            moved.push(relative);
-            const [insert] = await connection.query(`INSERT INTO \`${ctx.db}\`.customer_skin_images
-                (session_id,file_path,original_filename,mime_type,file_size,sort_order,created_by) VALUES (?,?,?,?,?,?,?)`,
-            [ctx.sessionId, relative, file.originalname, file.mime, file.size, order, actor]);
-            images.push(publicImage(ctx, { id: insert.insertId, session_id: ctx.sessionId, original_filename: file.originalname,
-                mime_type: file.mime, file_size: file.size, sort_order: order++, note: null }));
-        }
+        const startOrder = Number(last.last_order) + 1;
+        const prepared = validated.map((file, idx) => ({
+            file,
+            sortOrder: startOrder + idx,
+            relative: storage.newRelativePath(ctx.tenantId, ctx.customerId, ctx.sessionId, file.ext)
+        }));
+        const tWrite = Date.now();
+        await storage.ensureDir(`tenants/${ctx.tenantId}/customers/${ctx.customerId}/${ctx.sessionId}`);
+        prepared.forEach(entry => written.push(entry.relative));
+        const writeResults = await Promise.allSettled(prepared.map(async entry => {
+            if (entry.file.buffer) await storage.writeBuffer(entry.file.buffer, entry.relative);
+            else await storage.move(entry.file.path, entry.relative);
+        }));
+        timing.writeMs = Date.now() - tWrite;
+        const writeFailure = writeResults.find(item => item.status === 'rejected');
+        if (writeFailure) throw writeFailure.reason;
+        const values = prepared.map(entry => [ctx.sessionId, entry.relative, entry.file.originalname, entry.file.mime, entry.file.size, entry.sortOrder, actor]);
+        await connection.query(
+            `INSERT INTO \`${ctx.db}\`.customer_skin_images
+                (session_id,file_path,original_filename,mime_type,file_size,sort_order,created_by) VALUES ?`,
+            [values]
+        );
+        const insertedPaths = prepared.map(entry => entry.relative);
+        const [insertedRows] = await connection.query(
+            `SELECT ${imageSelect} FROM \`${ctx.db}\`.customer_skin_images
+             WHERE session_id=? AND file_path IN (?) AND deleted_at IS NULL ORDER BY sort_order,id`,
+            [ctx.sessionId, insertedPaths]
+        );
+        const images = insertedRows.map(row => publicImage(ctx, row));
         await connection.query(`UPDATE \`${ctx.db}\`.customer_skin_image_sessions SET updated_by=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`, [actor, ctx.sessionId]);
         await connection.commit();
         committed = true;
-        return { sessionId: ctx.sessionId, images };
+        timing.dbMs = Math.max(0, Date.now() - tDbStart - (timing.writeMs || 0));
+        return { sessionId: ctx.sessionId, captured_date: data.captured_date, note: data.note ?? null, images };
     } catch (cause) {
         let rolledBack = false;
         try { await connection.rollback(); rolledBack = true; } catch { /* Keep files if transaction outcome is unknown. */ }
         if (!committed && rolledBack) {
-            for (const relative of moved) {
+            await Promise.all(written.map(async relative => {
                 // A commit network error can be ambiguous: do not delete files referenced by committed rows.
                 try {
                     const [rows] = await masterPool.query(`SELECT id FROM \`${ctx.db}\`.customer_skin_images WHERE file_path=?`, [relative]);
                     if (!rows.length) await storage.removeFile(relative);
                 } catch { console.error('Skin image reconciliation required; retained file:', relative); }
-            }
+            }));
         }
         throw cause;
     } finally { connection.release(); }
@@ -166,8 +187,15 @@ const mutate = async (tenant, customer, session, actor, action, body, image) => 
     finally { connection.release(); }
 };
 const file = async (tenant, customer, session, image) => {
-    const ctx = await preflight(tenant, customer, session);
-    const [rows] = await masterPool.query(`SELECT file_path,mime_type FROM \`${ctx.db}\`.customer_skin_images WHERE id=? AND session_id=? AND deleted_at IS NULL`, [id(image, 'imageId'), ctx.sessionId]);
+    const ctx = await scope(tenant, customer, session);
+    const [rows] = await masterPool.query(
+        `SELECT img.file_path, img.mime_type
+         FROM \`${ctx.db}\`.customer_skin_images img
+         INNER JOIN \`${ctx.db}\`.customer_skin_image_sessions s ON s.id = img.session_id AND s.customer_id = ? AND s.deleted_at IS NULL
+         INNER JOIN \`${ctx.db}\`.customers c ON c.id = s.customer_id AND c.deleted_at IS NULL
+         WHERE img.id = ? AND img.session_id = ? AND img.deleted_at IS NULL`,
+        [ctx.customerId, id(image, 'imageId'), ctx.sessionId]
+    );
     const row = rows[0];
     const prefix = `tenants/${ctx.tenantId}/customers/${ctx.customerId}/${ctx.sessionId}/`;
     if (!row || !row.file_path.startsWith(prefix) || !storage.ALLOWED_MIME_TYPES.has(row.mime_type)) throw error(404, 'Không tìm thấy ảnh.');

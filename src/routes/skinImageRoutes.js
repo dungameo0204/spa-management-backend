@@ -1,6 +1,5 @@
 const express = require('express');
 const multer = require('multer');
-const { randomUUID } = require('node:crypto');
 const { verifyToken } = require('../middlewares/auth');
 const service = require('../services/skinImageService');
 const storage = require('../utils/skinImageStorage');
@@ -22,10 +21,7 @@ const params = req => [req.user.tenant_id, req.params.customerId];
 let activeUploads = 0;
 
 const multipart = multer({
-    storage: multer.diskStorage({
-        destination: (req, _file, cb) => cb(null, req.skinTemp),
-        filename: (_req, _file, cb) => cb(null, randomUUID())
-    }),
+    storage: multer.memoryStorage(),
     limits: { fileSize: storage.MAX_FILE_SIZE, files: storage.MAX_FILES, fields: 2, parts: 13,
         fieldSize: 65535, fieldNameSize: 50, headerPairs: 100, fieldNestingDepth: 0 },
     fileFilter: (_req, file, cb) => {
@@ -38,19 +34,27 @@ const multipart = multer({
     }
 }).array('images', storage.MAX_FILES);
 
+const MAX_TOTAL_UPLOAD_BYTES = 35 * 1024 * 1024;
+
 const receive = async (req, res) => {
     if (activeUploads >= 4) return res.status(429).json({ message: 'Đang có nhiều lượt upload; vui lòng thử lại sau.' });
+    const declaredLength = Number(req.headers['content-length']);
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_TOTAL_UPLOAD_BYTES) {
+        return res.status(413).json({ message: 'Tổng dung lượng ảnh mỗi lần tải lên tối đa 35 MB.' });
+    }
     activeUploads++;
+    const tTotal = Date.now();
+    const timing = {};
     let result;
     let failure;
     try {
         await service.preflight(...params(req), req.params.sessionId);
         if (!req.is('multipart/form-data')) throw storage.error(415, 'Định dạng tải ảnh lên không hợp lệ. Vui lòng thử lại.');
-        req.skinTemp = await storage.createTemp();
-        // Limit stalled requests; stale cleanup uses a much longer 24-hour threshold.
         req.setTimeout(2 * 60 * 1000, () => req.destroy());
+        const tParse = Date.now();
         await new Promise((resolve, reject) => multipart(req, res, cause => cause ? reject(cause) : resolve()));
-        result = await service.upload(...params(req), req.params.sessionId, req.body, req.files, actor(req));
+        timing.parseMs = Date.now() - tParse;
+        result = await service.upload(...params(req), req.params.sessionId, req.body, req.files, actor(req), timing);
     } catch (cause) {
         if (cause instanceof multer.MulterError) {
             cause.status = cause.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
@@ -61,13 +65,15 @@ const receive = async (req, res) => {
         }
         failure = cause;
     } finally {
-        try { await storage.cleanup(req.skinTemp); }
-        catch (cause) { console.error('Skin upload temporary cleanup failed:', cause.code || cause.message); }
         req.setTimeout(0);
         activeUploads--;
     }
     if (failure && !res.destroyed) return sendError(res, failure);
-    if (result && !res.destroyed) res.status(201).json({ message: 'Upload ảnh thành công', data: result });
+    if (result && !res.destroyed) {
+        const totalMs = Date.now() - tTotal;
+        res.set('Server-Timing', `parse;dur=${timing.parseMs || 0}, validate;dur=${timing.validateMs || 0}, write;dur=${timing.writeMs || 0}, db;dur=${timing.dbMs || 0}, total;dur=${totalMs}`);
+        res.status(201).json({ message: 'Upload ảnh thành công', data: result });
+    }
 };
 router.post('/', receive);
 router.post('/:sessionId/images', receive);

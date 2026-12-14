@@ -121,6 +121,27 @@ const validateFile = async file => {
     if (!type || !mimeOk) throw error(400, 'Nội dung file không khớp định dạng ảnh hợp lệ.');
     return { ...file, ...type, size, originalname: Array.from(path.basename(file.originalname).replace(/[\x00-\x1f\x7f]/g, '')).slice(0, 255).join('') };
 };
+const validateBuffer = file => {
+    const buffer = file?.buffer;
+    if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_FILE_SIZE) {
+        throw error(413, 'Mỗi ảnh tối đa 10 MB.');
+    }
+    const header = buffer.subarray(0, Math.min(64, buffer.length));
+    const type = detectImageType(header);
+    const declared = normalizeMime(file.mimetype);
+    const compatibleHeif = type && ((type.mime === 'image/heic' && declared === 'image/heif') || (type.mime === 'image/heif' && declared === 'image/heic'));
+    const mimeOk = !declared || declared === 'application/octet-stream' || (type && (declared === type.mime || compatibleHeif));
+    if (!type || !mimeOk) throw error(400, 'Nội dung file không khớp định dạng ảnh hợp lệ.');
+    return { ...file, ...type, size: buffer.length, originalname: Array.from(path.basename(file.originalname || 'photo').replace(/[\x00-\x1f\x7f]/g, '')).slice(0, 255).join('') };
+};
+const ensureDir = async relativeDir => {
+    const target = resolveFile(relativeDir);
+    await fs.mkdir(target, { recursive: true });
+};
+const writeBuffer = async (buffer, relative) => {
+    const target = resolveFile(relative);
+    await fs.writeFile(target, buffer);
+};
 const newRelativePath = (tenant, customer, session, ext) =>
     `tenants/${tenant}/customers/${customer}/${session}/${randomUUID()}.${ext}`;
 const move = async (source, relative) => {
@@ -129,4 +150,4 @@ const move = async (source, relative) => {
     await fs.rename(source, target);
 };
 const removeFile = relative => fs.rm(resolveFile(relative), { force: true });
-module.exports = { MAX_FILES, MAX_FILE_SIZE, ALLOWED_MIME_TYPES, normalizeMime, error, root, resolveFile, cleanup, cleanupStale, createTemp, validateFile, newRelativePath, move, removeFile };
+module.exports = { MAX_FILES, MAX_FILE_SIZE, ALLOWED_MIME_TYPES, normalizeMime, error, root, resolveFile, cleanup, cleanupStale, createTemp, validateFile, validateBuffer, ensureDir, writeBuffer, newRelativePath, move, removeFile };
