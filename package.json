@@ -14,6 +14,7 @@
     "test:customer-bookings": "node scratch/test_customer_bookings.js && node scratch/test_customer_booking_time_filters.js",
     "test:server-config": "node scratch/test_server_config.js",
     "test:system-version": "node scratch/test_system_version.js",
+    "test:skin-images": "node scratch/test_skin_image_storage.js && node scratch/test_skin_image_config.js",
     "test:customer-wallet-log-date": "node scratch/test_customer_wallet_log_date.js",
     "test:staff-date-policy": "node scratch/test_staff_date_policy.js && node scratch/test_treatment_appointment_cleanup.js && node scratch/test_expense_items.js",
     "test:invoice-notes": "node scratch/test_invoice_customer_notes.js && node scratch/test_invoice_treatment_sessions.js && node scratch/test_invoice_update_treatments.js",
@@ -32,6 +33,7 @@
     "dotenv": "^18.0.4",
     "express": "^5.2.1",
     "jsonwebtoken": "^9.0.3",
+    "multer": "2.5.0",
     "mysql2": "^3.24.4"
   },
   "devDependencies": {

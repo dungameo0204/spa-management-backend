@@ -12,6 +12,10 @@
     {
       "id": "2026-11-08-xuly-treatment-history-groups",
       "file": "scripts/migrations/2026-11-08-xuly-treatment-history-groups.js"
+    },
+    {
+      "id": "2026-12-14-xuly-skin-images",
+      "file": "scripts/migrations/2026-12-14-xuly-skin-images.js"
     }
   ]
 }

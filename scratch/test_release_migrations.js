@@ -20,6 +20,7 @@ try {
         '2026-11-06-xuly-customer-bookings',
         '2026-11-07-xuly-treatment-groups',
         '2026-11-08-xuly-treatment-history-groups',
+        '2026-12-14-xuly-skin-images',
     ]);
     for (const migration of productionManifest) {
         const module = require(migration.filePath);
