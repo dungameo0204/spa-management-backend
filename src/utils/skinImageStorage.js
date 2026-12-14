@@ -22,11 +22,13 @@ const normalizeMime = mime => {
     return MIME_ALIASES[clean] || clean;
 };
 const error = (status, message) => Object.assign(new Error(message), { status });
+const DEFAULT_UPLOAD_ROOT = 'D:\\SpaBackend\\uploads';
 const root = () => {
-    if (!process.env.UPLOAD_ROOT || !path.isAbsolute(process.env.UPLOAD_ROOT)) {
-        throw error(503, 'Máy chủ chưa cấu hình thư mục lưu ảnh.');
+    const configured = process.env.UPLOAD_ROOT?.trim() || DEFAULT_UPLOAD_ROOT;
+    if (!path.isAbsolute(configured)) {
+        throw error(503, 'Máy chủ chưa cấu hình thư mục lưu ảnh hợp lệ.');
     }
-    return path.resolve(process.env.UPLOAD_ROOT);
+    return path.resolve(configured);
 };
 const resolveFile = relative => {
     if (typeof relative !== 'string' || relative.includes('\\') || relative.split('/').some(p => !p || p === '.' || p === '..')) {

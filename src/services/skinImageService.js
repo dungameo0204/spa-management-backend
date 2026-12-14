@@ -4,7 +4,7 @@ const { paginateQuery } = require('../utils/pagination');
 const storage = require('../utils/skinImageStorage');
 const { error } = storage;
 const skinImagesEnabled = () => {
-    if (process.env.SKIN_IMAGES_ENABLED !== 'true') throw error(503, 'Tính năng ảnh khách hàng chưa được bật trên máy chủ này.');
+    if (process.env.SKIN_IMAGES_ENABLED === 'false') throw error(503, 'Tính năng ảnh khách hàng chưa được bật trên máy chủ này.');
     if (process.env.DB_HOST !== '127.0.0.1') throw error(503, 'Tính năng ảnh khách hàng chưa sẵn sàng do cấu hình máy chủ.');
 };
 

@@ -53,7 +53,7 @@ app.use('/api/reports', reportRoutes);
 app.use('/api/system', systemRoutes);
 
 const start = async () => {
-    if (process.env.UPLOAD_ROOT) {
+    if (process.env.SKIN_IMAGES_ENABLED !== 'false') {
         const storage = require('./utils/skinImageStorage');
         await storage.cleanupStale();
         const cleanupTimer = setInterval(() => storage.cleanupStale().catch(error => console.error('Skin temp cleanup failed:', error.code || error.message)), 60 * 60 * 1000);

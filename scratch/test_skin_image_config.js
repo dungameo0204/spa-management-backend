@@ -37,6 +37,11 @@ async function main() {
         await assert.rejects(service.file(8, 1, 1, 1), error => error.status === 404);
 
         delete process.env.SKIN_IMAGES_ENABLED;
+        assert.deepEqual(await service.preflight(7, 1), {
+            db: 'db_spa_1791039769068_e185', tenantId: 7, customerId: 1, sessionId: undefined
+        });
+
+        process.env.SKIN_IMAGES_ENABLED = 'false';
         await assert.rejects(service.preflight(7, 1), error => error.status === 503);
 
         process.env.SKIN_IMAGES_ENABLED = 'true';
