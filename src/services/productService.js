@@ -165,11 +165,10 @@ const createProduct = async (tenantId, productData, executorName, userRole) => {
         } = productData;
 
         if (!name || !String(name).trim()) throw new Error('Tên sản phẩm/dịch vụ không được để trống.');
-        if (price === null || price === '') throw new Error('price không hợp lệ.');
+        if (price === null || price === '') throw new Error('Vui lòng nhập giá nhập hợp lệ.');
         const listedPrice = toNumber(price, 'price');
-        if (sale_price === undefined || sale_price === null || sale_price === '') throw new Error('sale_price không hợp lệ.');
+        if (sale_price === undefined || sale_price === null || sale_price === '') throw new Error('Vui lòng nhập giá bán hợp lệ.');
         const sellingPrice = toNumber(sale_price, 'sale_price');
-        if (String(userRole).toUpperCase() === 'MANAGER' && listedPrice > 0 && sellingPrice > listedPrice) throw new Error('sale_price không được lớn hơn price.');
         toBooleanNumber(is_product, 'is_product');
         toNumber(default_sessions, 'default_sessions', { min: 0, integer: true });
         toNumber(next_appointment_days, 'next_appointment_days', { min: 0, integer: true });
@@ -383,11 +382,10 @@ const updateProduct = async (tenantId, productId, updateData, executorName, user
 
         // Keep legacy prices untouched for non-price edits; validate the final pair on any price edit.
         if (updateData.price !== undefined || updateData.sale_price !== undefined) {
-            if (updateData.price === null || updateData.price === '') throw new Error('price không hợp lệ.');
-            if (updateData.sale_price === null || updateData.sale_price === '') throw new Error('sale_price không hợp lệ.');
-            const listedPrice = updateData.price === undefined ? Number(products[0].price) : toNumber(updateData.price, 'price');
-            const sellingPrice = updateData.sale_price === undefined ? Number(products[0].sale_price) : toNumber(updateData.sale_price, 'sale_price');
-            if (String(userRole).toUpperCase() === 'MANAGER' && listedPrice > 0 && sellingPrice > listedPrice) throw new Error('sale_price không được lớn hơn price.');
+            if (updateData.price === null || updateData.price === '') throw new Error('Vui lòng nhập giá nhập hợp lệ.');
+            if (updateData.sale_price === null || updateData.sale_price === '') throw new Error('Vui lòng nhập giá bán hợp lệ.');
+            if (updateData.price !== undefined) toNumber(updateData.price, 'price');
+            if (updateData.sale_price !== undefined) toNumber(updateData.sale_price, 'sale_price');
         }
 
         const updateFields = [];

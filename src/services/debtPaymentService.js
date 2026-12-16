@@ -87,7 +87,7 @@ const ensureDerivedFieldsMatch = (data, invoice) => {
         throw new Error('customer_id phải khớp với khách hàng của invoice_id.');
     }
     if (hasValue(data.branch_id) && toNumber(data.branch_id, 'branch_id', { min: 1, integer: true }) !== invoice.branchId) {
-        throw new Error('branch_id phải khớp với chi nhánh của invoice_id.');
+        throw new Error('Cơ sở không khớp với cơ sở của hóa đơn.');
     }
 };
 

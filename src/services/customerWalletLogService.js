@@ -14,7 +14,7 @@ const getBranchIdForTransaction = (branchId, userRole, userBranchId) => {
         return toNumber(userBranchId, 'branch_id', { min: 1, integer: true });
     }
     if (branchId === undefined || branchId === null || branchId === '') {
-        throw new Error('Quản lý bắt buộc phải truyền branch_id để ghi nhận nạp ví.');
+        throw new Error('Vui lòng chọn cơ sở ghi nhận nạp ví.');
     }
     return toNumber(branchId, 'branch_id', { min: 1, integer: true });
 };
@@ -45,7 +45,7 @@ const calculateBonus = (walletData, paidAmount) => {
 
     if (paidAmount === 0) {
         if (inputBonusPercent !== null && inputBonusPercent !== 0) {
-            throw new Error('Không thể áp dụng bonus_percent khi paid_amount bằng 0. Hãy truyền bonus_amount.');
+            throw new Error('Không thể áp dụng phần trăm thưởng khi số tiền nạp bằng 0. Hãy truyền bonus_amount.');
         }
         return { bonusPercent: 0, bonusAmount: inputBonusAmount ?? 0 };
     }
@@ -53,7 +53,7 @@ const calculateBonus = (walletData, paidAmount) => {
     if (inputBonusPercent !== null && inputBonusAmount !== null) {
         const calculatedBonusAmount = roundMoney(paidAmount * inputBonusPercent / 100);
         if (calculatedBonusAmount !== inputBonusAmount) {
-            throw new Error('bonus_percent và bonus_amount không khớp với paid_amount.');
+            throw new Error('Phần trăm thưởng và tiền thưởng không khớp với số tiền nạp.');
         }
         return { bonusPercent: inputBonusPercent, bonusAmount: inputBonusAmount };
     }
@@ -111,7 +111,7 @@ const createWalletLog = async (tenantId, walletData, executorName, userRole, use
         const paidAmount = toNumber(walletData.paid_amount, 'paid_amount', { min: 0 });
         const { bonusPercent, bonusAmount } = calculateBonus(walletData, paidAmount);
         const totalReceived = roundMoney(paidAmount + bonusAmount);
-        if (totalReceived <= 0) throw new Error('paid_amount và bonus_amount không thể cùng bằng 0.');
+        if (totalReceived <= 0) throw new Error('Vui lòng nhập số tiền nạp hoặc tiền thưởng lớn hơn 0.');
         const paymentMethod = normalizePaymentMethod(walletData.payment_method);
         await connection.beginTransaction();
         await ensureBranchExists(connection, dbName, branchId);
@@ -185,7 +185,7 @@ const updateWalletLog = async (tenantId, walletLogId, updateData, executorName, 
             : { bonus_percent: oldWalletLog.bonus_percent };
         const { bonusPercent, bonusAmount } = calculateBonus(bonusData, paidAmount);
         const totalReceived = roundMoney(paidAmount + bonusAmount);
-        if (totalReceived <= 0) throw new Error('paid_amount và bonus_amount không thể cùng bằng 0.');
+        if (totalReceived <= 0) throw new Error('Vui lòng nhập số tiền nạp hoặc tiền thưởng lớn hơn 0.');
         const paymentMethod = hasValue(updateData.payment_method)
             ? normalizePaymentMethod(updateData.payment_method)
             : oldWalletLog.payment_method;

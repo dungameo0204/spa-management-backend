@@ -78,7 +78,7 @@ const createAppointment = async (tenantId, appointmentData, executorName, userRo
             branch_id = userBranchId;
         }
         if (branch_id === undefined || branch_id === null || branch_id === '') {
-            throw new Error('Bắt buộc phải truyền branch_id để chọn cơ sở đặt lịch.');
+            throw new Error('Vui lòng chọn cơ sở đặt lịch.');
         }
 
         const customerId = toNumber(customer_id, 'customer_id', { min: 1, integer: true });

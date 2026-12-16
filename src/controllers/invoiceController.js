@@ -30,6 +30,7 @@ const getList = async (req, res) => {
             minAmount: req.query.minAmount,
             maxAmount: req.query.maxAmount,
             hasDebt: req.query.hasDebt,
+            codStatus: req.query.codStatus,
             page: req.query.page,
             pageSize: req.query.pageSize
         };
@@ -47,7 +48,7 @@ const getDetail = async (req, res) => {
         const userRole = req.user.system_role;
         const userBranchId = req.user.branch_id;
 
-        const data = await invoiceService.getInvoiceDetail(tenantId, req.params.id, userRole, userBranchId);
+        const data = await invoiceService.getInvoiceDetail(tenantId, req.params.id, userRole, userBranchId, req.query.includeDeleted === '1');
         res.status(200).json({ message: 'Lấy chi tiết hóa đơn thành công', data });
     } catch (error) {
         res.status(404).json({ message: error.message });
@@ -75,7 +76,8 @@ const remove = async (req, res) => {
         const userRole = req.user.system_role;
         const userBranchId = req.user.branch_id;
 
-        const result = await invoiceService.deleteInvoice(tenantId, req.params.id, executorName, userRole, userBranchId);
+        const cancelReason = req.body?.cancel_reason || req.query?.cancel_reason || null;
+        const result = await invoiceService.deleteInvoice(tenantId, req.params.id, executorName, userRole, userBranchId, cancelReason);
         res.status(200).json(result);
     } catch (error) {
         res.status(400).json({ message: error.message });

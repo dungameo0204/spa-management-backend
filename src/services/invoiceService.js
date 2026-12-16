@@ -27,10 +27,10 @@ const calculateDebtAmount = (totalAmount, paidAmount, walletUsed) => {
     const epsilon = 0.000001;
 
     if (walletUsed > totalAmount + epsilon) {
-        throw new Error('wallet_used không được lớn hơn tổng tiền hóa đơn.');
+        throw new Error('Số tiền dùng ví không được vượt quá tổng tiền hóa đơn.');
     }
     if (paymentTotal > totalAmount + epsilon) {
-        throw new Error('Tổng wallet_used và paid_amount không được lớn hơn tổng tiền hóa đơn.');
+        throw new Error('Tổng tiền dùng ví và tiền khách trả không được vượt quá tổng tiền hóa đơn.');
     }
 
     return Math.max(totalAmount - paymentTotal, 0);
@@ -48,7 +48,7 @@ const ensureInvoiceHasNoDebtPayments = async (connection, dbName, invoiceId, act
 
 const validateConsultants = async (connection, dbName, consultants, itemFinalPrice, userRole, userBranchId, existingStaffIds = null) => {
     if (consultants === undefined || consultants === null) return [];
-    if (!Array.isArray(consultants)) throw new Error('consultants phải là một mảng.');
+    if (!Array.isArray(consultants)) throw new Error('Danh sách nhân viên tư vấn không hợp lệ.');
 
     const normalizedRole = String(userRole).toUpperCase();
     const normalizedConsultants = [];
@@ -77,7 +77,7 @@ const validateConsultants = async (connection, dbName, consultants, itemFinalPri
     }
 
     if (totalRevenueAmount > Number(itemFinalPrice) + 0.000001) {
-        throw new Error('Tổng revenue_amount của nhân viên tư vấn không được lớn hơn thành tiền của mặt hàng.');
+        throw new Error('Tổng doanh số tư vấn không được vượt quá thành tiền của sản phẩm/dịch vụ.');
     }
 
     return normalizedConsultants;
@@ -93,6 +93,19 @@ const adjustInventory = async (connection, dbName, branchId, productId, quantity
              updated_by = VALUES(updated_by)`,
         [branchId, productId, quantityDelta, executorName, executorName]
     );
+};
+
+const deductInventoryNoNegative = async (connection, dbName, branchId, productId, productName, quantityToDeduct, executorName, existingNegativeFloor = null) => {
+    const [rows] = await connection.query(
+        `SELECT quantity FROM \`${dbName}\`.inventory WHERE branch_id = ? AND product_id = ? FOR UPDATE`,
+        [branchId, productId]
+    );
+    const currentQty = rows.length ? Number(rows[0].quantity || 0) : 0;
+    const nextQty = currentQty - Number(quantityToDeduct);
+    if (nextQty < 0 && !(existingNegativeFloor !== null && nextQty >= existingNegativeFloor)) {
+        throw new Error(`Sản phẩm "${productName}" chỉ còn ${currentQty} trong kho, không đủ để bán ${quantityToDeduct}.`);
+    }
+    await adjustInventory(connection, dbName, branchId, productId, -Number(quantityToDeduct), executorName);
 };
 
 const treatmentDetails = item => {
@@ -252,7 +265,7 @@ const createInvoice = async (tenantId, invoiceData, executorName, userRole, user
                 ...(item.createdChildren ? { children: item.createdChildren } : {}) });
 
             if (item.is_product === 1) {
-                await adjustInventory(connection, dbName, branchId, item.product_id, -item.quantity, executorName);
+                await deductInventoryNoNegative(connection, dbName, branchId, item.product_id, item.snapshot_name, item.quantity, executorName);
             }
         }
 
@@ -287,15 +300,27 @@ const invoiceHeaderColumns = `i.id, i.customer_id, i.branch_id, i.total_amount,
 
 const getInvoices = async (tenantId, filters, userRole, userBranchId) => {
     const dbName = await getTenantDbName(tenantId);
+    const paidDebtExpr = `(SELECT COALESCE(SUM(dp.amount), 0) FROM \`${dbName}\`.debt_payments dp WHERE dp.invoice_id = i.id AND dp.deleted_at IS NULL)`;
+    const remainingDebtExpr = `GREATEST(0, i.debt_amount - ${paidDebtExpr})`;
+    const codStatus = String(filters.codStatus || '').trim().toLowerCase();
+    const deletedClause = codStatus === 'cancelled'
+        ? "i.deleted_at IS NOT NULL AND UPPER(TRIM(COALESCE(i.payment_method, ''))) = 'COD'"
+        : 'i.deleted_at IS NULL';
     let query = `
         SELECT ${invoiceHeaderColumns},
-               b.name AS branch_name, b.address AS branch_address, c.fullname AS customer_name, c.phone_number
+               b.name AS branch_name, b.address AS branch_address, c.fullname AS customer_name, c.phone_number,
+               ${paidDebtExpr} AS paid_debt_amount,
+               ${remainingDebtExpr} AS remaining_debt
         FROM \`${dbName}\`.invoices i
         INNER JOIN \`${dbName}\`.branches b ON i.branch_id = b.id
         INNER JOIN \`${dbName}\`.customers c ON i.customer_id = c.id
-        WHERE i.deleted_at IS NULL
+        WHERE ${deletedClause}
     `;
     const params = [];
+
+    if (codStatus === 'pending') {
+        query += ` AND UPPER(TRIM(COALESCE(i.payment_method, ''))) = 'COD' AND ${remainingDebtExpr} > 0`;
+    }
 
     if (filters.branchId !== undefined && filters.branchId !== '') {
         query += ' AND i.branch_id = ?'; params.push(toNumber(filters.branchId, 'branchId', { min: 1, integer: true }));
@@ -333,23 +358,46 @@ const getInvoices = async (tenantId, filters, userRole, userBranchId) => {
 
     const result = await paginateQuery(masterPool, query, params, 'i.invoice_date DESC, i.created_at DESC, i.id DESC', filters);
     
+    const invoiceIds = result.data.map(row => row.id);
+    const consultantsByInvoice = new Map();
+    if (invoiceIds.length > 0) {
+        const [consultantRows] = await masterPool.query(
+            `SELECT ii.invoice_id, s.fullname AS staff_name, ic.revenue_amount, ii.snapshot_name AS product_name
+             FROM \`${dbName}\`.invoice_item_consultants ic
+             INNER JOIN \`${dbName}\`.invoice_items ii ON ii.id = ic.invoice_item_id
+             LEFT JOIN \`${dbName}\`.staffs s ON s.id = ic.staff_id
+             WHERE ii.invoice_id IN (?) AND ic.deleted_at IS NULL AND ii.deleted_at IS NULL
+             ORDER BY ii.id ASC, ic.id ASC`,
+            [invoiceIds]
+        );
+        for (const c of consultantRows) {
+            const list = consultantsByInvoice.get(c.invoice_id) || [];
+            list.push({ staff_name: c.staff_name || 'NV', revenue_amount: Number(c.revenue_amount || 0), product_name: c.product_name || '' });
+            consultantsByInvoice.set(c.invoice_id, list);
+        }
+    }
+
     // Tương thích dữ liệu cũ từng lưu wallet vào payment_method.
     result.data = result.data.map(row => ({
         ...row,
-        payment_method: row.payment_method ? row.payment_method.replace(/\s*\[WALLET:\d+\]/, '') : ''
+        payment_method: row.payment_method ? row.payment_method.replace(/\s*\[WALLET:\d+\]/, '') : '',
+        consultants: consultantsByInvoice.get(row.id) || []
     }));
     return result;
 };
 
-const getInvoiceDetail = async (tenantId, invoiceId, userRole, userBranchId) => {
+const getInvoiceDetail = async (tenantId, invoiceId, userRole, userBranchId, includeDeleted = false) => {
     const dbName = await getTenantDbName(tenantId);
+    const paidDebtExpr = `(SELECT COALESCE(SUM(dp.amount), 0) FROM \`${dbName}\`.debt_payments dp WHERE dp.invoice_id = i.id AND dp.deleted_at IS NULL)`;
     let query = `
         SELECT ${invoiceHeaderColumns},
-               b.name AS branch_name, b.address AS branch_address, c.fullname AS customer_name, c.phone_number
+               b.name AS branch_name, b.address AS branch_address, c.fullname AS customer_name, c.phone_number,
+               ${paidDebtExpr} AS paid_debt_amount,
+               GREATEST(0, i.debt_amount - ${paidDebtExpr}) AS remaining_debt
         FROM \`${dbName}\`.invoices i
         INNER JOIN \`${dbName}\`.branches b ON i.branch_id = b.id
         INNER JOIN \`${dbName}\`.customers c ON i.customer_id = c.id
-        WHERE i.id = ? AND i.deleted_at IS NULL
+        WHERE i.id = ? ${includeDeleted ? '' : 'AND i.deleted_at IS NULL'}
     `;
     const params = [invoiceId];
 
@@ -358,7 +406,7 @@ const getInvoiceDetail = async (tenantId, invoiceId, userRole, userBranchId) => 
     const invoice = headers[0];
     invoice.payment_method = invoice.payment_method ? invoice.payment_method.replace(/\s*\[WALLET:\d+\]/, '') : '';
 
-    const [items] = await masterPool.query(`SELECT * FROM \`${dbName}\`.invoice_items WHERE invoice_id = ? AND deleted_at IS NULL`, [invoiceId]);
+    const [items] = await masterPool.query(`SELECT * FROM \`${dbName}\`.invoice_items WHERE invoice_id = ? ${invoice.deleted_at ? '' : 'AND deleted_at IS NULL'}`, [invoiceId]);
 
     if (items.length > 0) {
         const itemIds = items.map(item => item.id);
@@ -428,10 +476,20 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
                 throw new Error('Thẻ cũ có nhiều dòng bán cùng dịch vụ; cần đối soát invoice_item_id trước khi sửa hóa đơn.');
             }
         }
+        const preEditNegativeFloors = new Map();
         if (oldItems.length > 0) {
             for (const item of oldItems) {
                 const [products] = await connection.query(`SELECT is_product FROM \`${dbName}\`.products WHERE id = ?`, [item.product_id]);
                 if (products.length > 0 && products[0].is_product === 1) {
+                    const key = `${oldInvoice.branch_id}:${item.product_id}`;
+                    if (!preEditNegativeFloors.has(key)) {
+                        const [invRows] = await connection.query(
+                            `SELECT quantity FROM \`${dbName}\`.inventory WHERE branch_id = ? AND product_id = ? FOR UPDATE`,
+                            [oldInvoice.branch_id, item.product_id]
+                        );
+                        const qty = invRows.length ? Number(invRows[0].quantity || 0) : 0;
+                        if (qty < 0) preEditNegativeFloors.set(key, qty);
+                    }
                     await adjustInventory(connection, dbName, oldInvoice.branch_id, item.product_id, item.quantity, executorName);
                 }
             }
@@ -655,7 +713,9 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
                 await recalculateTreatmentCommissions(connection, dbName, change.oldTreatment.id, executorName);
             }
             if (item.is_product === 1) {
-                await adjustInventory(connection, dbName, newBranchId, item.product_id, -item.quantity, executorName);
+                const floorKey = `${newBranchId}:${item.product_id}`;
+                const floor = preEditNegativeFloors.has(floorKey) ? preEditNegativeFloors.get(floorKey) : null;
+                await deductInventoryNoNegative(connection, dbName, newBranchId, item.product_id, item.snapshot_name, item.quantity, executorName, floor);
             }
         }
         const retainedOldItemIds = new Set(normalizedItems.filter(item => item.previous_invoice_item_id != null).map(item => Number(item.previous_invoice_item_id)));
@@ -693,7 +753,7 @@ const updateInvoice = async (tenantId, invoiceId, updateData, executorName, user
     }
 };
 
-const deleteInvoice = async (tenantId, invoiceId, executorName, userRole, userBranchId) => {
+const deleteInvoice = async (tenantId, invoiceId, executorName, userRole, userBranchId, cancelReason = null) => {
     const dbName = await getTenantDbName(tenantId);
     const connection = await masterPool.getConnection();
 
@@ -716,9 +776,14 @@ const deleteInvoice = async (tenantId, invoiceId, executorName, userRole, userBr
             );
         }
 
-        await connection.query(`UPDATE \`${dbName}\`.invoices SET deleted_at = NOW(), deleted_by = ? WHERE id = ?`, [executorName, invoiceId]);
+        const trimmedReason = cancelReason ? String(cancelReason).trim() : '';
+        const isCod = String(oldInvoice.payment_method || '').trim().toUpperCase() === 'COD';
+        const nextNote = trimmedReason
+            ? [oldInvoice.note, `[Hoàn đơn COD: ${trimmedReason}]`].filter(Boolean).join('\n')
+            : oldInvoice.note;
+        await connection.query(`UPDATE \`${dbName}\`.invoices SET note = ?, deleted_at = NOW(), deleted_by = ? WHERE id = ?`, [nextNote || null, executorName, invoiceId]);
         
-        const [oldItems] = await connection.query(`SELECT id, product_id, quantity FROM \`${dbName}\`.invoice_items WHERE invoice_id = ? AND deleted_at IS NULL`, [invoiceId]);
+        const [oldItems] = await connection.query(`SELECT id, product_id, snapshot_name, quantity FROM \`${dbName}\`.invoice_items WHERE invoice_id = ? AND deleted_at IS NULL`, [invoiceId]);
         if (oldItems.length > 0) {
             for (const item of oldItems) {
                 const [products] = await connection.query(`SELECT is_product FROM \`${dbName}\`.products WHERE id = ?`, [item.product_id]);
@@ -730,7 +795,15 @@ const deleteInvoice = async (tenantId, invoiceId, executorName, userRole, userBr
             await connection.query(`UPDATE \`${dbName}\`.invoice_items SET deleted_at = NOW(), deleted_by = ? WHERE invoice_id = ?`, [executorName, invoiceId]);
         }
 
-        await appendInvoiceCustomerNote(connection, dbName, oldInvoice.customer_id, invoiceId, 'Đã xóa', null, executorName);
+        if (isCod) {
+            if (trimmedReason) {
+                const itemSummary = oldItems.map(item => `${item.snapshot_name || 'Sản phẩm'} × ${item.quantity}`).join(', ');
+                const logNote = [itemSummary ? `(${itemSummary})` : '', trimmedReason].filter(Boolean).join(' — ');
+                await appendInvoiceCustomerNote(connection, dbName, oldInvoice.customer_id, invoiceId, 'Hoàn đơn Ship COD', logNote, executorName);
+            }
+        } else {
+            await appendInvoiceCustomerNote(connection, dbName, oldInvoice.customer_id, invoiceId, 'Đã xóa', null, executorName);
+        }
         await connection.commit();
         return { message: 'Xóa hóa đơn thành công (Đã hoàn trả công nợ, ví tiền và thu hồi liệu trình)' };
     } catch (error) {

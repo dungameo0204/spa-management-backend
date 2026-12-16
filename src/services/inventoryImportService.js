@@ -36,7 +36,7 @@ const createInventoryImport = async (tenantId, importData, executorName, userRol
             branch_id = userBranchId;
         } else if (!branch_id) {
             // MANAGER thì bắt buộc phải truyền để biết đang nhập cho kho nào
-            throw new Error('Quản lý bắt buộc phải truyền branch_id để chọn cơ sở nhập kho.');
+            throw new Error('Vui lòng chọn cơ sở nhập kho.');
         }
         
         const branchId = toNumber(branch_id, 'branch_id', { min: 1, integer: true });
