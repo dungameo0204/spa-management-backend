@@ -1,5 +1,5 @@
 const { masterPool, getTenantDbName } = require('../config/database');
-const { paginateQuery } = require('../utils/pagination');
+const { paginateQuery, parsePagination } = require('../utils/pagination');
 const { isToday } = require('../utils/staffDatePolicy');
 const { loadCommissionBase, calculateCommission } = require('./commissionService');
 
@@ -381,7 +381,11 @@ const getTreatmentDetail = async (tenantId, treatmentId) => {
     const treatment = treatments[0];
 
     const [histories] = await masterPool.query(
-        `SELECT * FROM \`${dbName}\`.treatment_history WHERE treatment_id = ? AND deleted_at IS NULL ORDER BY execution_date DESC`,
+        `SELECT th.*, b.name AS branch_name
+         FROM \`${dbName}\`.treatment_history th
+         LEFT JOIN \`${dbName}\`.branches b ON b.id = th.branch_id
+         WHERE th.treatment_id = ? AND th.deleted_at IS NULL
+         ORDER BY th.execution_date DESC`,
         [treatmentId]
     );
 
@@ -399,8 +403,216 @@ const getTreatmentDetail = async (tenantId, treatmentId) => {
     return treatment;
 };
 
+const localDateString = (date = new Date()) => {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
+
+const isValidDateOnly = value => {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const parsed = new Date(`${value}T00:00:00Z`);
+    return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+};
+
+const getDailyTreatments = async (tenantId, filters = {}, userRole, userBranchId) => {
+    const dbName = await getTenantDbName(tenantId);
+    const todayStr = localDateString(new Date());
+    const date = filters.date ? String(filters.date).trim() : todayStr;
+    if (!isValidDateOnly(date)) {
+        const error = new Error('Ngày xem không hợp lệ.');
+        error.status = 400;
+        throw error;
+    }
+
+    const normalizedRole = String(userRole || '').toUpperCase();
+    let effectiveBranchId = null;
+    if (normalizedRole === 'STAFF') {
+        const staffBranch = Number(userBranchId);
+        if (!Number.isSafeInteger(staffBranch) || staffBranch < 1) {
+            const error = new Error('Tài khoản nhân viên chưa được gán cơ sở làm việc.');
+            error.status = 403;
+            throw error;
+        }
+        effectiveBranchId = staffBranch;
+    } else if (filters.branchId !== undefined && filters.branchId !== '') {
+        effectiveBranchId = toNumber(filters.branchId, 'Cơ sở', { min: 1, integer: true });
+    }
+
+    const paging = parsePagination(filters);
+    const includeCreatedToday = date === todayStr;
+
+    const historyWhere = ['th.deleted_at IS NULL', 't.deleted_at IS NULL', 'th.execution_date >= ?', 'th.execution_date < DATE_ADD(?, INTERVAL 1 DAY)'];
+    const historyParams = [date, date];
+    if (effectiveBranchId) {
+        historyWhere.push('th.branch_id = ?');
+        historyParams.push(effectiveBranchId);
+    }
+
+    const historySql = `
+        SELECT
+            th.id AS history_id,
+            th.branch_id AS history_branch_id,
+            hb.name AS history_branch_name,
+            th.execution_date AS history_execution_date,
+            th.created_at AS history_created_at,
+            th.created_by AS history_created_by,
+            t.id AS treatment_id,
+            t.customer_id,
+            c.fullname AS customer_name,
+            c.phone_number,
+            t.product_id,
+            p.name AS product_name,
+            t.invoice_id,
+            t.total_sessions,
+            t.remaining_sessions,
+            t.created_at AS treatment_created_at,
+            i.branch_id AS card_branch_id,
+            th.execution_date AS sort_time,
+            1 AS has_history
+        FROM \`${dbName}\`.treatment_history th
+        INNER JOIN \`${dbName}\`.treatments t ON t.id = th.treatment_id
+        INNER JOIN \`${dbName}\`.customers c ON c.id = t.customer_id
+        INNER JOIN \`${dbName}\`.products p ON p.id = t.product_id
+        LEFT JOIN \`${dbName}\`.invoices i ON i.id = t.invoice_id
+        LEFT JOIN \`${dbName}\`.branches hb ON hb.id = th.branch_id
+        WHERE ${historyWhere.join(' AND ')}
+    `;
+
+    let unionSql = historySql;
+    const unionParams = [...historyParams];
+
+    if (includeCreatedToday) {
+        const createdWhere = [
+            't.deleted_at IS NULL',
+            't.created_at >= ?',
+            't.created_at < DATE_ADD(?, INTERVAL 1 DAY)',
+            `NOT EXISTS (
+                SELECT 1 FROM \`${dbName}\`.treatment_history th2
+                WHERE th2.treatment_id = t.id
+                  AND th2.deleted_at IS NULL
+                  AND th2.execution_date >= ?
+                  AND th2.execution_date < DATE_ADD(?, INTERVAL 1 DAY)
+                  ${effectiveBranchId ? 'AND th2.branch_id = ?' : ''}
+            )`
+        ];
+        const createdParams = [date, date, date, date];
+        if (effectiveBranchId) {
+            createdParams.push(effectiveBranchId);
+            createdWhere.push('(i.branch_id = ? OR t.invoice_id IS NULL)');
+            createdParams.push(effectiveBranchId);
+        }
+
+        const createdSql = `
+            SELECT
+                NULL AS history_id,
+                NULL AS history_branch_id,
+                NULL AS history_branch_name,
+                NULL AS history_execution_date,
+                NULL AS history_created_at,
+                NULL AS history_created_by,
+                t.id AS treatment_id,
+                t.customer_id,
+                c.fullname AS customer_name,
+                c.phone_number,
+                t.product_id,
+                p.name AS product_name,
+                t.invoice_id,
+                t.total_sessions,
+                t.remaining_sessions,
+                t.created_at AS treatment_created_at,
+                i.branch_id AS card_branch_id,
+                t.created_at AS sort_time,
+                0 AS has_history
+            FROM \`${dbName}\`.treatments t
+            INNER JOIN \`${dbName}\`.customers c ON c.id = t.customer_id
+            INNER JOIN \`${dbName}\`.products p ON p.id = t.product_id
+            LEFT JOIN \`${dbName}\`.invoices i ON i.id = t.invoice_id
+            WHERE ${createdWhere.join(' AND ')}
+        `;
+
+        unionSql = `(${historySql}) UNION ALL (${createdSql})`;
+        unionParams.push(...createdParams);
+    }
+
+    const [[countRow]] = await masterPool.query(
+        `SELECT COUNT(*) AS total, COUNT(DISTINCT customer_id) AS total_customers FROM (${unionSql}) AS daily_rows`,
+        unionParams
+    );
+    const total = Number(countRow.total || 0);
+    const totalCustomers = Number(countRow.total_customers || 0);
+    const [rows] = await masterPool.query(
+        `SELECT * FROM (${unionSql}) AS daily_rows ORDER BY sort_time DESC, customer_id ASC, COALESCE(history_id, 0) DESC, treatment_id DESC LIMIT ? OFFSET ?`,
+        [...unionParams, paging.pageSize, paging.offset]
+    );
+
+    const historyIds = rows.map(row => row.history_id).filter(Boolean);
+    const staffsByHistory = new Map();
+    if (historyIds.length) {
+        const [staffRows] = await masterPool.query(
+            `SELECT ths.*, s.fullname AS staff_name
+             FROM \`${dbName}\`.treatment_history_staffs ths
+             INNER JOIN \`${dbName}\`.staffs s ON s.id = ths.staff_id
+             WHERE ths.treatment_history_id IN (?) AND ths.deleted_at IS NULL
+             ORDER BY ths.id ASC`,
+            [historyIds]
+        );
+        for (const staff of staffRows) {
+            const list = staffsByHistory.get(staff.treatment_history_id) || [];
+            list.push(staff);
+            staffsByHistory.set(staff.treatment_history_id, list);
+        }
+    }
+
+    const countByTreatment = new Map();
+    for (const row of rows) {
+        if (row.history_id) {
+            countByTreatment.set(row.treatment_id, (countByTreatment.get(row.treatment_id) || 0) + 1);
+        }
+    }
+
+    const data = rows.map(row => ({
+        card: {
+            id: row.treatment_id,
+            customer_id: row.customer_id,
+            customer_name: row.customer_name,
+            phone_number: row.phone_number,
+            product_id: row.product_id,
+            product_name: row.product_name,
+            invoice_id: row.invoice_id,
+            total_sessions: row.total_sessions,
+            remaining_sessions: row.remaining_sessions,
+            created_at: row.treatment_created_at,
+            branch_id: row.card_branch_id
+        },
+        history: row.history_id ? {
+            id: row.history_id,
+            treatment_id: row.treatment_id,
+            branch_id: row.history_branch_id,
+            branch_name: row.history_branch_name,
+            execution_date: row.history_execution_date,
+            created_at: row.history_created_at,
+            created_by: row.history_created_by,
+            staffs: staffsByHistory.get(row.history_id) || []
+        } : null,
+        multiple: row.history_id ? (countByTreatment.get(row.treatment_id) || 0) > 1 : false
+    }));
+
+    return {
+        date,
+        total,
+        totalCustomers,
+        page: paging.page,
+        pageSize: paging.pageSize,
+        totalPages: Math.ceil(total / paging.pageSize),
+        data
+    };
+};
+
 module.exports = {
     getTreatments,
+    getDailyTreatments,
     getTreatmentDetail, 
     createTreatment, 
     executeTreatmentSession, 

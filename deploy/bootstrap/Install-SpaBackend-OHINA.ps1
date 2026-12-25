@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Tự động cài đặt trọn gói Spa Backend cho Spa O'HINA trên máy khách (Ổ D:\).
 .DESCRIPTION
@@ -10,7 +10,7 @@
     5. Khởi tạo Database MySQL (db_system_master, db_spa_template).
     6. Cài đặt Windows Service (SpaBackend).
     7. Tải và triển khai code bản backend-ohina-v1.0.0.
-    8. Cài đặt tác vụ tự động Update (19:30) và tự động Backup R2 (19:15).
+    8. Cài đặt tác vụ tự động Update (mỗi 15 phút) và tự động Backup R2 (19:15).
 #>
 
 [CmdletBinding()]
@@ -115,13 +115,13 @@ if (Test-Path $deployScript) {
 }
 
 # 8. Cài đặt 2 tác vụ định kỳ:
-# - Auto-update code lúc 19:30
+# - Auto-update code mỗi 15 phút
 # - Auto-backup R2 lúc 19:15
-Write-Host "`n[7/7] Cài đặt lịch tự động Update (19:30) và Backup R2 (19:15)..." -ForegroundColor Yellow
+Write-Host "`n[7/7] Cài đặt lịch tự động Update (mỗi 15 phút) và Backup R2 (19:15)..." -ForegroundColor Yellow
 
 $powerShellPath = Join-Path $PSHOME 'powershell.exe'
 
-# Task Auto Update
+# Task Auto Update (kéo tag backend-ohina-v* mới nhất mỗi 15 phút)
 $updateScript = Join-Path $Root 'current\scripts\windows\Check-SpaBackendUpdate.ps1'
 if (Test-Path $updateScript) {
     $autoUpdateConfig = [ordered]@{
@@ -129,17 +129,17 @@ if (Test-Path $updateScript) {
         repositoryUrl = 'https://github.com/dungameo0204/spa-management-backend.git'
         tagPattern = 'backend-ohina-v*'
         healthUri = 'http://127.0.0.1:5000/health'
-        intervalMinutes = 1440
+        intervalMinutes = 15
     }
     $autoUpdateConfig | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Root 'config\auto-update.json') -Encoding UTF8
 
     $actionUpdate = New-ScheduledTaskAction -Execute $powerShellPath -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$updateScript`" -Root `"$Root`""
-    $triggerUpdate = New-ScheduledTaskTrigger -Daily -At "19:30"
+    $triggerUpdate = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 15)
     $settingsUpdate = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 1)
     $principalUpdate = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 
-    Register-ScheduledTask -TaskName 'SpaBackendAutoUpdate' -Action $actionUpdate -Trigger $triggerUpdate -Settings $settingsUpdate -Principal $principalUpdate -Description "Daily auto-update at 19:30 for Spa O'HINA" -Force | Out-Null
-    Write-Host "Đã cài đặt Task SpaBackendAutoUpdate (19:30 hàng ngày)." -ForegroundColor Green
+    Register-ScheduledTask -TaskName 'SpaBackendAutoUpdate' -Action $actionUpdate -Trigger $triggerUpdate -Settings $settingsUpdate -Principal $principalUpdate -Description "Auto-update every 15 minutes for Spa O'HINA (backend-ohina-v*)" -Force | Out-Null
+    Write-Host "Đã cài đặt Task SpaBackendAutoUpdate (mỗi 15 phút)." -ForegroundColor Green
 }
 
 # Task Auto Backup

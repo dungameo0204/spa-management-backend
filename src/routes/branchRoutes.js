@@ -3,14 +3,15 @@ const router = express.Router();
 const branchController = require('../controllers/branchController');
 const { verifyToken, verifyManager } = require('../middlewares/auth');
 
-// Toàn bộ API của Branches đều yêu cầu đăng nhập và có quyền MANAGER
-router.use(verifyToken, verifyManager);
+// Mọi tài khoản đã đăng nhập đều xem được danh sách cơ sở; chỉ MANAGER được thêm/sửa/xóa.
+router.use(verifyToken);
 
-router.post('/', branchController.create);
 router.get('/', branchController.getList);
 router.get('/:id', branchController.getDetail);
-router.put('/:id', branchController.update);
-router.delete('/:id', branchController.remove);
-router.patch('/:id/restore', branchController.restore);
+
+router.post('/', verifyManager, branchController.create);
+router.put('/:id', verifyManager, branchController.update);
+router.delete('/:id', verifyManager, branchController.remove);
+router.patch('/:id/restore', verifyManager, branchController.restore);
 
 module.exports = router;

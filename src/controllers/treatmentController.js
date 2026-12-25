@@ -23,6 +23,21 @@ const getList = async (req, res) => {
     }
 };
 
+const getDailyTreatments = async (req, res) => {
+    try {
+        const tenantId = req.user.tenant_id;
+        const result = await treatmentService.getDailyTreatments(
+            tenantId,
+            req.query,
+            req.user.system_role,
+            req.user.branch_id
+        );
+        res.status(200).json({ message: 'Lấy danh sách khách làm dịch vụ theo ngày thành công', ...result });
+    } catch (error) {
+        respondListError(res, error);
+    }
+};
+
 const getDetail = async (req, res) => {
     try {
         const tenantId = req.user.tenant_id;
@@ -90,6 +105,7 @@ const removeHistory = async (req, res) => {
 
 module.exports = {
     getList,
+    getDailyTreatments,
     getDetail, 
     createManualTreatment, 
     executeSession, 

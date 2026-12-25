@@ -177,7 +177,7 @@ const ensureLegacyPaymentDoesNotExceedDebt = async (connection, dbName, customer
 
 const validateLegacyInput = (data, userRole, userBranchId) => {
     if (!['MANAGER', 'STAFF'].includes(String(userRole).toUpperCase())) throw new Error('Bạn không có quyền thu nợ cũ.');
-    if (hasValue(data.invoice_id)) throw new Error('Phiếu thu nợ cũ không được gắn invoice_id.');
+    if (hasValue(data.invoice_id)) throw new Error('Phiếu thu nợ cũ không được gắn mã hóa đơn.');
     if (String(userRole).toUpperCase() === 'STAFF' && hasValue(data.collection_branch_id) && Number(data.collection_branch_id) !== Number(userBranchId)) {
         throw new Error('Bạn không có quyền thu nợ tại cơ sở khác.');
     }
@@ -187,9 +187,9 @@ const createLegacyDebtPayment = async (tenantId, paymentData, executorName, user
     validateLegacyInput(paymentData, userRole, userBranchId);
     const customerId = toNumber(paymentData.customer_id, 'customer_id', { min: 1, integer: true });
     const collectionBranchId = getCollectionBranchId(paymentData.collection_branch_id, userRole, userBranchId);
-    if (hasValue(paymentData.branch_id) && Number(paymentData.branch_id) !== collectionBranchId) throw new Error('branch_id phải là cơ sở thu nợ cũ.');
-    const amount = toMoneyCents(paymentData.amount, 'amount') / 100;
-    if (amount <= 0) throw new Error('amount phải lớn hơn 0.');
+    if (hasValue(paymentData.branch_id) && Number(paymentData.branch_id) !== collectionBranchId) throw new Error('Cơ sở ghi nhận phải trùng với cơ sở thu nợ cũ.');
+    const amount = toMoneyCents(paymentData.amount, 'Số tiền thu') / 100;
+    if (amount <= 0) throw new Error('Số tiền thu phải lớn hơn 0.');
     const paymentMethod = normalizePaymentMethod(paymentData.payment_method);
     const dbName = await getTenantDbName(tenantId);
     const connection = await masterPool.getConnection();
@@ -295,9 +295,14 @@ const updateDebtPayment = async (tenantId, paymentId, updateData, executorName, 
 
         const invoiceInput = Object.prototype.hasOwnProperty.call(updateData, 'invoice_id') ? updateData.invoice_id : oldPayment.invoice_id;
         const isLegacy = oldPayment.invoice_id === null;
-        if (isLegacy) validateLegacyInput(updateData, userRole, userBranchId);
+        if (isLegacy) {
+            validateLegacyInput(updateData, userRole, userBranchId);
+            if (hasValue(updateData.customer_id) && Number(updateData.customer_id) !== Number(oldPayment.customer_id)) {
+                throw new Error('Không được thay đổi khách hàng của phiếu thu nợ cũ.');
+            }
+        }
         const invoice = isLegacy
-            ? { invoiceId: null, customerId: toNumber(updateData.customer_id === undefined ? oldPayment.customer_id : updateData.customer_id, 'customer_id', { min: 1, integer: true }), branchId: Number(oldPayment.branch_id) }
+            ? { invoiceId: null, customerId: Number(oldPayment.customer_id), branchId: Number(oldPayment.branch_id) }
             : await validateInvoice(connection, dbName, invoiceInput, normalizedPaymentId);
         if (!isLegacy) ensureDerivedFieldsMatch(updateData, invoice);
         const { customerId } = invoice;
@@ -307,9 +312,9 @@ const updateDebtPayment = async (tenantId, paymentId, updateData, executorName, 
                 ? getCollectionBranchId(updateData.collection_branch_id, userRole, userBranchId)
                 : Number(oldPayment.collection_branch_id);
         const branchId = isLegacy ? collectionBranchId : invoice.branchId;
-        if (isLegacy && hasValue(updateData.branch_id) && Number(updateData.branch_id) !== branchId) throw new Error('branch_id phải là cơ sở thu nợ cũ.');
-        const amount = hasValue(updateData.amount) ? toMoneyCents(updateData.amount, 'amount') / 100 : Number(oldPayment.amount);
-        if (amount <= 0) throw new Error('amount phải lớn hơn 0.');
+        if (isLegacy && hasValue(updateData.branch_id) && Number(updateData.branch_id) !== branchId) throw new Error('Cơ sở ghi nhận phải trùng với cơ sở thu nợ cũ.');
+        const amount = hasValue(updateData.amount) ? toMoneyCents(updateData.amount, 'Số tiền thu') / 100 : Number(oldPayment.amount);
+        if (amount <= 0) throw new Error('Số tiền thu phải lớn hơn 0.');
         const paymentMethod = hasValue(updateData.payment_method) ? normalizePaymentMethod(updateData.payment_method) : oldPayment.payment_method;
         const paymentDate = Object.prototype.hasOwnProperty.call(updateData, 'payment_date') ? updateData.payment_date : oldPayment.payment_date;
         const note = Object.prototype.hasOwnProperty.call(updateData, 'note') ? (updateData.note || null) : oldPayment.note;

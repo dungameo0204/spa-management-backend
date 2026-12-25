@@ -92,14 +92,14 @@ const sources = dbName => ({
         from: `FROM \`${dbName}\`.treatment_history_staffs ths INNER JOIN \`${dbName}\`.treatment_history th ON th.id = ths.treatment_history_id INNER JOIN \`${dbName}\`.treatments t ON t.id = th.treatment_id INNER JOIN \`${dbName}\`.staffs s ON s.id = ths.staff_id INNER JOIN \`${dbName}\`.branches b ON b.id = th.branch_id INNER JOIN \`${dbName}\`.customers c ON c.id = t.customer_id INNER JOIN \`${dbName}\`.products p ON p.id = t.product_id LEFT JOIN \`${dbName}\`.roles r ON r.id = s.role_id`,
         where: 'ths.deleted_at IS NULL AND th.deleted_at IS NULL', date: 'th.execution_date', branch: 'th.branch_id',
         select: `ths.id, ths.treatment_history_id, th.execution_date, th.branch_id, b.name AS branch_name, s.id AS staff_id, s.fullname AS staff_name, r.name AS role_name, t.product_id, p.name AS product_name, c.id AS customer_id, c.fullname AS customer_name, ${commissionAmount} AS commission_amount`,
-        order: 'th.branch_id ASC, s.fullname ASC, s.id ASC, commission_amount ASC, ths.id ASC',
+        order: 'b.name ASC, th.branch_id ASC, DATE(th.execution_date) DESC, s.fullname ASC, s.id ASC, ths.id DESC',
         group: 'th.branch_id AS branch_id, b.name AS branch_name, s.id AS staff_id, s.fullname AS staff_name', groupBy: 'th.branch_id, b.name, s.id, s.fullname'
     },
     consultants: {
         from: `FROM \`${dbName}\`.invoice_item_consultants ic INNER JOIN \`${dbName}\`.invoice_items ii ON ii.id = ic.invoice_item_id INNER JOIN \`${dbName}\`.invoices i ON i.id = ii.invoice_id INNER JOIN \`${dbName}\`.branches b ON b.id = i.branch_id INNER JOIN \`${dbName}\`.staffs s ON s.id = ic.staff_id INNER JOIN \`${dbName}\`.customers c ON c.id = i.customer_id`,
         where: 'ic.deleted_at IS NULL AND ii.deleted_at IS NULL AND i.deleted_at IS NULL', date: 'i.invoice_date', branch: 'i.branch_id',
         select: 'ic.id, ic.invoice_item_id, i.id AS invoice_id, i.invoice_date, i.branch_id, b.name AS branch_name, s.id AS staff_id, s.fullname AS staff_name, c.id AS customer_id, c.fullname AS customer_name, ii.product_id, ii.snapshot_name AS product_name, ii.final_price AS item_final_price, ic.role_type, ic.revenue_amount',
-        order: 'i.branch_id ASC, s.fullname ASC, s.id ASC, ic.revenue_amount ASC, ic.id ASC',
+        order: 'b.name ASC, i.branch_id ASC, DATE(i.invoice_date) DESC, s.fullname ASC, s.id ASC, ic.id DESC',
         group: 'i.branch_id AS branch_id, b.name AS branch_name, s.id AS staff_id, s.fullname AS staff_name', groupBy: 'i.branch_id, b.name, s.id, s.fullname'
     }
 });
@@ -143,12 +143,39 @@ const dailyFor = async (source, field) => {
 };
 
 const round = value => Math.round(value * 100) / 100;
-const revenueAmounts = (serviceRevenue, productRevenue, invoiceCash, walletUsed, debtPayments, walletTopups, expenseVouchers, inventoryImports, legacyDebtRevenue = 0) => {
+const normalizePaymentMethod = value => {
+    const raw = String(value || '').trim().toUpperCase();
+    if (!raw || ['CASH', 'TIỀN MẶT', 'TIEN MAT', 'TM'].includes(raw)) return 'CASH';
+    if (['TRANSFER', 'CHUYỂN KHOẢN', 'CHUYEN KHOAN', 'CK', 'BANK', 'BANK_TRANSFER'].includes(raw)) return 'TRANSFER';
+    if (['CARD', 'THẺ', 'THE', 'QUẸT THẺ', 'QUET THE', 'POS'].includes(raw)) return 'CARD';
+    return 'OTHER';
+};
+
+const receiptsByMethodFor = async (source, amountField, methodField) => {
+    const [rows] = await masterPool.query(
+        `SELECT ${methodField} AS payment_method, COALESCE(SUM(${amountField}), 0) AS value ${source.from} WHERE ${source.where} GROUP BY ${methodField}`,
+        source.params
+    );
+    return rows || [];
+};
+
+const combinePaymentMethods = (...groups) => {
+    const totals = { CASH: 0, TRANSFER: 0, CARD: 0, OTHER: 0 };
+    for (const rows of groups) {
+        for (const row of rows || []) {
+            const bucket = normalizePaymentMethod(row.payment_method);
+            totals[bucket] = round(totals[bucket] + money(row.value));
+        }
+    }
+    return totals;
+};
+
+const revenueAmounts = (serviceRevenue, productRevenue, invoiceCash, walletUsed, debtPayments, walletTopups, expenseVouchers, inventoryImports, legacyDebtRevenue = 0, byPaymentMethod = undefined) => {
     const totalReceipts = round(invoiceCash + debtPayments + walletTopups);
     const totalExpenses = round(expenseVouchers + inventoryImports);
     return {
         serviceRevenue, productRevenue, legacyDebtRevenue, totalRevenue: round(serviceRevenue + productRevenue + legacyDebtRevenue),
-        receipts: { invoiceCash, debtPayments, walletTopups, total: totalReceipts, walletUsedExcluded: walletUsed },
+        receipts: { invoiceCash, debtPayments, walletTopups, total: totalReceipts, walletUsedExcluded: walletUsed, ...(byPaymentMethod ? { byPaymentMethod } : {}) },
         expenses: { expenseVouchers, inventoryImports, total: totalExpenses },
         netCashFlow: round(totalReceipts - totalExpenses)
     };
@@ -165,7 +192,8 @@ const getRevenue = async (tenantId, input) => {
     const expenseSource = getSource(dbName, 'expenses', filters);
     const inventorySource = getSource(dbName, 'inventory_imports', filters);
     const [[invoiceTotals], debtPayments, walletTopups, expenseVouchers, inventoryImports,
-        [invoiceDays], debtDays, walletDays, expenseDays, inventoryDays, legacyDebtRevenue, legacyDebtDays] = await Promise.all([
+        [invoiceDays], debtDays, walletDays, expenseDays, inventoryDays, legacyDebtRevenue, legacyDebtDays,
+        invoiceMethods, debtMethods, walletMethods] = await Promise.all([
         masterPool.query(`SELECT COALESCE(SUM(${serviceNet}), 0) AS service_revenue, COALESCE(SUM(${productNet}), 0) AS product_revenue, COALESCE(SUM(i.paid_amount), 0) AS invoice_cash, COALESCE(SUM(i.wallet_used), 0) AS wallet_used ${invoice.from} WHERE ${invoice.where}`, invoice.params),
         totalFor(debtSource, 'dp.amount'),
         totalFor(walletSource, 'w.paid_amount'),
@@ -180,8 +208,12 @@ const getRevenue = async (tenantId, input) => {
         dailyFor(expenseSource, 'e.amount'),
         dailyFor(inventorySource, 'imp.total_amount'),
         totalFor(legacyDebtSource, 'dp.amount'),
-        dailyFor(legacyDebtSource, 'dp.amount')
+        dailyFor(legacyDebtSource, 'dp.amount'),
+        receiptsByMethodFor(invoice, 'i.paid_amount', 'i.payment_method'),
+        receiptsByMethodFor(debtSource, 'dp.amount', 'dp.payment_method'),
+        receiptsByMethodFor(walletSource, 'w.paid_amount', 'w.payment_method')
     ]);
+    const byPaymentMethod = combinePaymentMethods(invoiceMethods, debtMethods, walletMethods);
     const { service_revenue, product_revenue, invoice_cash, wallet_used } = invoiceTotals[0];
     const invoiceByDay = new Map(invoiceDays.map(row => [row.date, row]));
     const daily = [];
@@ -196,7 +228,7 @@ const getRevenue = async (tenantId, input) => {
     }
     return { period: { startDate: filters.startDate, endDate: filters.endDate, branchId: filters.branchId ?? null },
         ...revenueAmounts(money(service_revenue), money(product_revenue), money(invoice_cash), money(wallet_used),
-            debtPayments, walletTopups, expenseVouchers, inventoryImports, legacyDebtRevenue), daily };
+            debtPayments, walletTopups, expenseVouchers, inventoryImports, legacyDebtRevenue, byPaymentMethod), daily };
 };
 
 const getDetails = async (tenantId, type, input) => {
