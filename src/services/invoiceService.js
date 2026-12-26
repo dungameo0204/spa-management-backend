@@ -1,5 +1,6 @@
 const { masterPool, getTenantDbName } = require('../config/database');
 const { paginateQuery } = require('../utils/pagination');
+const { buildTokenLikeCondition } = require('../utils/search');
 const { recalculateTreatmentCommissions } = require('./commissionService');
 const { normalizeInvoiceNote, appendInvoiceCustomerNote } = require('./customerNoteService');
 const groups = require('./treatmentGroupService');
@@ -294,8 +295,11 @@ const getInvoices = async (tenantId, filters, userRole, userBranchId) => {
     }
 
     if (filters.searchKeyword) {
-        query += ' AND (c.fullname LIKE ? OR c.phone_number LIKE ?)';
-        params.push(`%${filters.searchKeyword}%`, `%${filters.searchKeyword}%`);
+        const cond = buildTokenLikeCondition(['c.fullname', 'c.phone_number'], filters.searchKeyword);
+        if (cond.sql) {
+            query += ` AND ${cond.sql}`;
+            params.push(...cond.params);
+        }
     }
     if (filters.startDate) { query += ' AND DATE(i.invoice_date) >= ?'; params.push(filters.startDate); }
     if (filters.endDate) { query += ' AND DATE(i.invoice_date) <= ?'; params.push(filters.endDate); }

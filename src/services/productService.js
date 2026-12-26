@@ -1,5 +1,6 @@
 const { masterPool, getTenantDbName } = require('../config/database');
 const { paginateQuery } = require('../utils/pagination');
+const { buildTokenLikeCondition } = require('../utils/search');
 const components = require('./productComponentService');
 
 const toNumber = (value, fieldName, { min = 0, integer = false } = {}) => {
@@ -251,9 +252,11 @@ const getProducts = async (tenantId, searchKeyword = '', isProduct, userRole, us
     const params = [];
 
     if (searchKeyword) {
-        // Tìm kiếm không phân biệt hoa/thường một cách triệt để
-        query += ' AND LOWER(name) LIKE LOWER(?)';
-        params.push(`%${searchKeyword}%`);
+        const cond = buildTokenLikeCondition(['LOWER(name)'], String(searchKeyword).toLowerCase());
+        if (cond.sql) {
+            query += ` AND ${cond.sql}`;
+            params.push(...cond.params);
+        }
     }
     if (isProduct !== undefined) {
         query += ' AND is_product = ?';

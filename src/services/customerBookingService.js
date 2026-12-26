@@ -1,5 +1,6 @@
 const { masterPool, getTenantDbName } = require('../config/database');
 const { paginateQuery } = require('../utils/pagination');
+const { buildTokenLikeCondition } = require('../utils/search');
 const booking = require('../utils/customerBooking');
 
 // Same tenant, all branches. Activity must be recorded on/after the scheduled arrival day.
@@ -60,8 +61,11 @@ const getCustomerBookings = async (tenantId, filters, userRole, userBranchId) =>
         params.push(String(filters.status).trim());
     }
     if (filters.search) {
-        query += ' AND (cb.customer_name LIKE ? OR cb.customer_phone LIKE ? OR cb.note LIKE ? OR p.name LIKE ?)';
-        params.push(`%${filters.search}%`, `%${filters.search}%`, `%${filters.search}%`, `%${filters.search}%`);
+        const cond = buildTokenLikeCondition(['cb.customer_name', 'cb.customer_phone', 'cb.note', 'cb.booked_by_staff', 'p.name'], filters.search);
+        if (cond.sql) {
+            query += ` AND ${cond.sql}`;
+            params.push(...cond.params);
+        }
     }
     if (filters.startDate) {
         query += ' AND cb.arrival_date >= ?';
@@ -113,13 +117,12 @@ const writeBooking = async (tenantId, bookingId, body, actor, role, branchId, re
         if (bookingId !== null) {
             const [rows] = await connection.query(`SELECT *,DATE_FORMAT(arrival_date,'%Y-%m-%d') AS arrival_date FROM \`${db}\`.customer_bookings WHERE id=? AND deleted_at IS NULL FOR UPDATE`, [booking.id(bookingId, 'bookingId')]);
             old = rows[0];
-            if (!old || (role === 'STAFF' && Number(old.branch_id) !== Number(branchId))) throw Object.assign(new Error('Booking không tồn tại hoặc bạn không có quyền thao tác.'), { status: 404 });
+            if (!old) throw Object.assign(new Error('Lịch đặt không tồn tại hoặc đã bị xóa.'), { status: 404 });
         }
         if (remove) {
             await connection.query(`UPDATE \`${db}\`.customer_bookings SET deleted_at=NOW(),deleted_by=?,updated_by=? WHERE id=?`, [actor, actor, old.id]);
         } else {
             const data = booking.normalize(role === 'STAFF' && !old && body && !Object.hasOwn(body, 'branch_id') ? { ...body, branch_id: branchId } : body, old);
-            if (role === 'STAFF' && data.branch_id !== Number(branchId)) throw Object.assign(new Error('Nhân viên chỉ được thao tác booking tại cơ sở trong token.'), { status: 403 });
             const [branches] = await connection.query(`SELECT id FROM \`${db}\`.branches WHERE id=? AND deleted_at IS NULL FOR SHARE`, [data.branch_id]);
             if (!branches.length) throw booking.fail('Cơ sở không tồn tại hoặc đã xóa.');
             if (data.customer_id !== null) {

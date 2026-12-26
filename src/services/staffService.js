@@ -1,5 +1,6 @@
 const { masterPool, getTenantDbName } = require('../config/database');
 const { paginateQuery } = require('../utils/pagination');
+const { buildTokenLikeCondition } = require('../utils/search');
 
 // TẠO MỚI
 const createStaff = async (tenantId, staffData, executorName, userRole, userBranchId) => {
@@ -69,8 +70,11 @@ const getStaffs = async (tenantId, searchKeyword = '', userRole, userBranchId, f
 
     // 3. Tìm kiếm theo Tên hoặc Số điện thoại
     if (searchKeyword) {
-        query += ` AND (s.fullname LIKE ? OR s.phone_number LIKE ?)`;
-        params.push(`%${searchKeyword}%`, `%${searchKeyword}%`);
+        const cond = buildTokenLikeCondition(['s.fullname', 's.phone_number'], searchKeyword);
+        if (cond.sql) {
+            query += ` AND ${cond.sql}`;
+            params.push(...cond.params);
+        }
     }
     
     return paginateQuery(masterPool, query, params, 's.created_at DESC, s.id DESC', pagination);

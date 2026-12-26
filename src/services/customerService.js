@@ -1,5 +1,6 @@
 const { masterPool, getTenantDbName } = require('../config/database');
 const { paginateQuery } = require('../utils/pagination');
+const { buildTokenLikeCondition } = require('../utils/search');
 const { normalizeDateOfBirth } = require('../utils/dateOfBirth');
 const { invoiceDebtSql, withDebtBalances } = require('../utils/customerDebt');
 const bcrypt = require('bcryptjs'); // Đừng quên import thư viện mã hóa
@@ -55,8 +56,11 @@ const getCustomers = async (tenantId, searchKeyword = '', pagination) => {
     const params = [];
 
     if (searchKeyword) {
-        query += ` AND (fullname LIKE ? OR phone_number LIKE ?)`;
-        params.push(`%${searchKeyword}%`, `%${searchKeyword}%`);
+        const cond = buildTokenLikeCondition(['fullname', 'phone_number'], searchKeyword);
+        if (cond.sql) {
+            query += ` AND ${cond.sql}`;
+            params.push(...cond.params);
+        }
     }
     
     return paginateQuery(masterPool, query, params, 'created_at DESC, id DESC', pagination);
@@ -133,6 +137,47 @@ const getCustomerOverview = async (tenantId, customerId) => {
                 : card.total_sessions - card.remaining_sessions;
         });
     }
+    const [invoiceRows, debtPaymentRows, walletLogRows, appointmentRows] = await Promise.all([
+        masterPool.query(
+            `SELECT i.id, i.branch_id, b.name AS branch_name, i.invoice_date, i.total_amount,
+                    i.paid_amount, i.wallet_used, i.debt_amount, i.discount_percent, i.discount_amount,
+                    i.payment_method, i.note,
+                    GREATEST(0, COALESCE(i.debt_amount, 0) - COALESCE((
+                        SELECT SUM(dp.amount) FROM \`${dbName}\`.debt_payments dp
+                        WHERE dp.invoice_id = i.id AND dp.deleted_at IS NULL
+                    ), 0)) AS remaining_debt
+             FROM \`${dbName}\`.invoices i
+             LEFT JOIN \`${dbName}\`.branches b ON b.id = i.branch_id
+             WHERE i.customer_id = ? AND i.deleted_at IS NULL
+             ORDER BY i.invoice_date DESC, i.id DESC`, [id]
+        ).then(([rows]) => rows),
+        masterPool.query(
+            `SELECT dp.id, dp.invoice_id, dp.branch_id, b.name AS branch_name,
+                    dp.collection_branch_id, cb.name AS collection_branch_name,
+                    dp.payment_date, dp.amount, dp.payment_method, dp.note
+             FROM \`${dbName}\`.debt_payments dp
+             LEFT JOIN \`${dbName}\`.branches b ON b.id = dp.branch_id
+             LEFT JOIN \`${dbName}\`.branches cb ON cb.id = dp.collection_branch_id
+             WHERE dp.customer_id = ? AND dp.deleted_at IS NULL
+             ORDER BY dp.payment_date DESC, dp.id DESC`, [id]
+        ).then(([rows]) => rows),
+        masterPool.query(
+            `SELECT w.id, w.branch_id, b.name AS branch_name, w.created_at,
+                    w.paid_amount, w.bonus_amount, w.total_received, w.payment_method, w.note
+             FROM \`${dbName}\`.customer_wallet_logs w
+             LEFT JOIN \`${dbName}\`.branches b ON b.id = w.branch_id
+             WHERE w.customer_id = ? AND w.deleted_at IS NULL
+             ORDER BY w.created_at DESC, w.id DESC`, [id]
+        ).then(([rows]) => rows),
+        masterPool.query(
+            `SELECT a.id, a.branch_id, b.name AS branch_name, a.appointment_date,
+                    a.status, a.note, a.created_at
+             FROM \`${dbName}\`.appointments a
+             LEFT JOIN \`${dbName}\`.branches b ON b.id = a.branch_id
+             WHERE a.customer_id = ? AND a.deleted_at IS NULL
+             ORDER BY a.appointment_date DESC, a.id DESC`, [id]
+        ).then(([rows]) => rows)
+    ]);
     const matchedCardIds = new Set();
     const cardMap = new Map(cards.map(card => [Number(card.id), card]));
     cards.forEach(card => { card.children = []; });
@@ -148,12 +193,32 @@ const getCustomerOverview = async (tenantId, customerId) => {
         if (treatment) matchedCardIds.add(treatment.id);
         return { ...item, treatment };
     });
+    const itemsByInvoice = new Map();
+    for (const item of purchasesWithTreatments) {
+        const list = itemsByInvoice.get(item.invoice_id) || [];
+        list.push(item);
+        itemsByInvoice.set(item.invoice_id, list);
+    }
+    const invoices = invoiceRows.map(inv => ({
+        ...inv,
+        remaining_debt: Number(inv.remaining_debt || 0),
+        items: itemsByInvoice.get(inv.id) || []
+    }));
     const timeline = [
         ...purchasesWithTreatments.map(item => ({ type: 'purchase', date: item.purchase_date, item })),
         ...rootCards.filter(card => !matchedCardIds.has(card.id))
             .map(treatment => ({ type: 'treatment', date: treatment.purchase_date || treatment.created_at, treatment }))
     ].sort((a, b) => new Date(b.date) - new Date(a.date) || a.type.localeCompare(b.type));
-    return { customer: withDebtBalances(customers[0]), purchases: purchasesWithTreatments, treatments: rootCards, timeline };
+    return {
+        customer: withDebtBalances(customers[0]),
+        purchases: purchasesWithTreatments,
+        treatments: rootCards,
+        timeline,
+        invoices,
+        debt_payments: debtPaymentRows,
+        wallet_logs: walletLogRows,
+        appointments: appointmentRows
+    };
 };
 
 const updateCustomer = async (tenantId, customerId, updateData, executorName) => {

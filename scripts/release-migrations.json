@@ -16,6 +16,14 @@
     {
       "id": "2026-12-14-xuly-skin-images",
       "file": "scripts/migrations/2026-12-14-xuly-skin-images.js"
+    },
+    {
+      "id": "2026-12-26-xuly-booking-booked-by-staff",
+      "file": "scripts/migrations/2026-12-26-xuly-booking-booked-by-staff.js"
+    },
+    {
+      "id": "2026-12-26-xuly-inventory-adjustments",
+      "file": "scripts/migrations/2026-12-26-xuly-inventory-adjustments.js"
     }
   ]
 }

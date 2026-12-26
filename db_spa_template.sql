@@ -186,6 +186,7 @@ CREATE TABLE `customer_bookings` (
   `deleted_by` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `customer_type` varchar(10) COLLATE utf8mb4_unicode_ci NOT NULL,
   `promotion_note` text COLLATE utf8mb4_unicode_ci,
+  `booked_by_staff` varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `arrival_date` date NOT NULL,
   `arrival_time` time DEFAULT NULL,
   `consultation_total` decimal(15,2) NOT NULL DEFAULT '0.00',
@@ -1153,3 +1154,42 @@ UNLOCK TABLES;
 /*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
 
 -- Dump completed on 2026-10-25 16:08:12
+
+
+CREATE TABLE IF NOT EXISTS `inventory_adjustments` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `adjustment_code` varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `branch_id` int NOT NULL,
+  `adjusted_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `reason` varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `deleted_at` timestamp NULL DEFAULT NULL,
+  `created_by` varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `updated_by` varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `deleted_by` varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_inv_adj_branch_date` (`branch_id`,`adjusted_at`,`deleted_at`),
+  CONSTRAINT `fk_inv_adj_branch` FOREIGN KEY (`branch_id`) REFERENCES `branches` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `inventory_adjustment_items` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `adjustment_id` int NOT NULL,
+  `product_id` int NOT NULL,
+  `product_name` varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `old_quantity` int NOT NULL,
+  `new_quantity` int NOT NULL,
+  `difference` int NOT NULL,
+  `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `deleted_at` timestamp NULL DEFAULT NULL,
+  `created_by` varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `updated_by` varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `deleted_by` varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_inv_adj_items_adj` (`adjustment_id`,`deleted_at`),
+  KEY `idx_inv_adj_items_product` (`product_id`),
+  CONSTRAINT `fk_inv_adj_items_adj` FOREIGN KEY (`adjustment_id`) REFERENCES `inventory_adjustments` (`id`),
+  CONSTRAINT `fk_inv_adj_items_product` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

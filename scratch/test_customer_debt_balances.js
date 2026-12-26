@@ -24,6 +24,12 @@ require.cache[db] = { id: db, filename: db, loaded: true, exports: {
             return [customer ? [{ ...customer }] : []];
         }
         if (query.includes('invoice_items') || query.includes('.treatments t')) return [[]];
+        if (
+            (query.includes('FROM `test_tenant`.invoices i') && !query.includes('invoice_items'))
+            || query.includes('FROM `test_tenant`.debt_payments dp')
+            || query.includes('FROM `test_tenant`.customer_wallet_logs w')
+            || query.includes('FROM `test_tenant`.appointments a')
+        ) return [[]];
         throw new Error(`Unexpected SQL: ${query}`);
     } }
 } };

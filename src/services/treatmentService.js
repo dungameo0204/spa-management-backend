@@ -1,5 +1,6 @@
 const { masterPool, getTenantDbName } = require('../config/database');
 const { parsePagination, paginateQuery } = require('../utils/pagination');
+const { buildTokenLikeCondition } = require('../utils/search');
 const { loadCommissionBase, calculateCommission } = require('./commissionService');
 const groups = require('./treatmentGroupService');
 const { normalizeSessionMetadata } = require('../utils/treatmentHistory');
@@ -638,8 +639,9 @@ const getTreatmentsByCustomer = async (tenantId, filters = {}) => {
         rootWhere += ` AND ${matching.sql}`;
         params.push(...matching.params);
     }
-    const customerSearch = filters.customerSearch ? ' AND (c.fullname LIKE ? OR c.phone_number LIKE ?)' : '';
-    const customerParams = filters.customerSearch ? [`%${filters.customerSearch}%`, `%${filters.customerSearch}%`] : [];
+    const customerCond = buildTokenLikeCondition(['c.fullname', 'c.phone_number'], filters.customerSearch);
+    const customerSearch = customerCond.sql ? ` AND ${customerCond.sql}` : '';
+    const customerParams = customerCond.params;
     const customerBase = `${withTree}
         SELECT DISTINCT c.id,c.fullname AS customer_name,c.phone_number,c.total_debt
         FROM \`${dbName}\`.customers c

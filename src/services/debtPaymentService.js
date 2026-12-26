@@ -1,5 +1,6 @@
 const { masterPool, getTenantDbName } = require('../config/database');
 const { paginateQuery } = require('../utils/pagination');
+const { buildTokenLikeCondition } = require('../utils/search');
 const { invoiceDebtSql } = require('../utils/customerDebt');
 
 const toNumber = (value, fieldName, { min = 0, integer = false } = {}) => {
@@ -251,8 +252,11 @@ const getDebtPayments = async (tenantId, filters, userRole, userBranchId) => {
         params.push(normalizePaymentMethod(filters.paymentMethod));
     }
     if (filters.search) {
-        query += ' AND (c.fullname LIKE ? OR c.phone_number LIKE ? OR dp.note LIKE ?)';
-        params.push(`%${filters.search}%`, `%${filters.search}%`, `%${filters.search}%`);
+        const cond = buildTokenLikeCondition(['c.fullname', 'c.phone_number', 'dp.note'], filters.search);
+        if (cond.sql) {
+            query += ` AND ${cond.sql}`;
+            params.push(...cond.params);
+        }
     }
     if (filters.startDate) { query += ' AND DATE(dp.payment_date) >= ?'; params.push(filters.startDate); }
     if (filters.endDate) { query += ' AND DATE(dp.payment_date) <= ?'; params.push(filters.endDate); }

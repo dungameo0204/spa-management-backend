@@ -1,5 +1,6 @@
 const { masterPool, getTenantDbName } = require('../config/database');
 const { paginateQuery } = require('../utils/pagination');
+const { buildTokenLikeCondition } = require('../utils/search');
 
 const toNumber = (value, fieldName, { min = 0, integer = false } = {}) => {
     const numberValue = Number(value);
@@ -123,8 +124,11 @@ const getAppointments = async (tenantId, filters, userRole, userBranchId, view) 
     }
 
     if (filters.search) {
-        query += ' AND (c.fullname LIKE ? OR c.phone_number LIKE ? OR a.note LIKE ?)';
-        params.push(`%${filters.search}%`, `%${filters.search}%`, `%${filters.search}%`);
+        const cond = buildTokenLikeCondition(['c.fullname', 'c.phone_number', 'a.note'], filters.search);
+        if (cond.sql) {
+            query += ` AND ${cond.sql}`;
+            params.push(...cond.params);
+        }
     }
     if (view === 'tomorrow') {
         query += ' AND a.appointment_date >= CURDATE() + INTERVAL 1 DAY AND a.appointment_date < CURDATE() + INTERVAL 2 DAY';
